@@ -1,0 +1,815 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8">
+  <title>Quest 3 Mixed Reality: AK-47 Defense</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background-color: #111;
+      color: white;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    }
+    #overlay {
+      position: absolute;
+      top: 20px;
+      left: 20px;
+      z-index: 10;
+      background: rgba(0, 0, 0, 0.75);
+      padding: 15px 20px;
+      border-radius: 12px;
+      max-width: 420px;
+      border: 1px solid #444;
+    }
+    h1 { font-size: 1.3rem; margin-top: 0; color: #ff9800; }
+    p, li { font-size: 0.9rem; line-height: 1.4; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="overlay">
+    <h1>Quest 3 Mixed Reality: AK-47 Defense</h1>
+    <p><strong>Steuerung:</strong></p>
+    <ol>
+      <li><strong>Spawn-Kasten setzen:</strong> Ziele auf den Boden &amp; drücke den <strong>rechten Trigger</strong> für Punkt <strong>X</strong>, danach ein zweites Mal für Punkt <strong>Y</strong>. (A/B-Taste setzt den Kasten zurück).</li>
+      <li><strong>Rechter Trigger:</strong> Schießen.</li>
+      <li><strong>Nachladen (Taktisch / AK-Style):</strong>
+        <ul>
+          <li>Greife mit der <strong>linken Hand (Grip-Taste)</strong> an Hüfte/Bauch für ein neues Magazin.</li>
+          <li>Schlage mit dem neuen Magazin gegen das alte Magazin (oder drücke rechte Grip-Taste), um es abzuwerfen.</li>
+          <li>Stecke das neue Magazin ein.</li>
+          <li>Greife mit der linken Hand den <strong>Ladehebel (Bolt)</strong> rechts an der AK und ziehe ihn zurück!</li>
+        </ul>
+      </li>
+    </ol>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { ARButton } from 'three/addons/webxr/ARButton.js';
+    import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+    let camera, scene, renderer;
+    let controllerRight, controllerLeft;
+    let hitTestSource = null;
+    let hitTestSourceRequested = false;
+
+    let reticle;
+    let pointX = null;
+    let pointY = null;
+    let markerX = null, markerY = null, spawnZoneMesh = null;
+    let gameStarted = false;
+    let enemies = [];
+    let bullets = [];
+    let casings = [];
+    let droppedMags = [];
+    let lastSpawnTime = 0;
+    let spawnInterval = 3500;
+    let score = 0;
+
+    let akGroup, akModelContainer, magInGun, boltMesh, muzzlePoint, magWellPoint;
+    let magInLeftHand = null;
+    let ammoInMag = 30;
+    let chamberedRound = true;
+    let isMagInserted = true;
+    let isBoltPulled = false;
+    let grabbingBolt = false;
+    let boltStartZ = 0;
+    let lastFireTime = 0;
+    const fireRate = 110;
+
+    let hudCanvas, hudContext, hudTexture, hudMesh;
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    function playSound(type) {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const now = audioCtx.currentTime;
+
+      if (type === 'shoot') {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(140, now);
+        osc.frequency.exponentialRampToValueAtTime(28, now + 0.14);
+        gain.gain.setValueAtTime(0.45, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.15);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.15);
+
+        const bufferSize = audioCtx.sampleRate * 0.12;
+        const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        const noise = audioCtx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = audioCtx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(1800, now);
+        filter.frequency.exponentialRampToValueAtTime(300, now + 0.12);
+        const nGain = audioCtx.createGain();
+        nGain.gain.setValueAtTime(0.5, now);
+        nGain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+        noise.connect(filter);
+        filter.connect(nGain);
+        nGain.connect(audioCtx.destination);
+        noise.start(now);
+      } else if (type === 'dryfire') {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'square';
+        osc.frequency.setValueAtTime(850, now);
+        gain.gain.setValueAtTime(0.15, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.03);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.03);
+      } else if (type === 'magout' || type === 'magin') {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(type === 'magin' ? 320 : 210, now);
+        osc.frequency.exponentialRampToValueAtTime(type === 'magin' ? 580 : 120, now + 0.08);
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.08);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.08);
+      } else if (type === 'bolt') {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(480, now);
+        osc.frequency.exponentialRampToValueAtTime(750, now + 0.06);
+        gain.gain.setValueAtTime(0.22, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.07);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(now);
+        osc.stop(now + 0.07);
+      }
+    }
+
+    function createWoodTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#7c3614';
+      ctx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 60; i++) {
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(45, 15, 4, 0.25)' : 'rgba(165, 82, 32, 0.2)';
+        ctx.fillRect(0, Math.random() * 256, 256, 2 + Math.random() * 6);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    function createDetailedMagazine(hasBullet = true) {
+      const magGroup = new THREE.Group();
+      const bakeliteOrSteelMat = new THREE.MeshStandardMaterial({
+        color: 0x26282a,
+        roughness: 0.45,
+        metalness: 0.75
+      });
+
+      const segments = 6;
+      for (let i = 0; i < segments; i++) {
+        const segGeo = new THREE.BoxGeometry(0.026, 0.036, 0.062);
+        const seg = new THREE.Mesh(segGeo, bakeliteOrSteelMat);
+        const angle = i * 0.075;
+        seg.position.set(0, -i * 0.032, -Math.sin(angle) * i * 0.016);
+        seg.rotation.x = angle;
+        magGroup.add(seg);
+
+        if (i > 0 && i < segments - 1) {
+          const ribGeo = new THREE.BoxGeometry(0.029, 0.006, 0.055);
+          const rib = new THREE.Mesh(ribGeo, bakeliteOrSteelMat);
+          rib.position.copy(seg.position);
+          rib.rotation.copy(seg.rotation);
+          magGroup.add(rib);
+        }
+      }
+
+      const floorPlate = new THREE.Mesh(
+        new THREE.BoxGeometry(0.028, 0.008, 0.066),
+        bakeliteOrSteelMat
+      );
+      floorPlate.position.set(0, -0.185, -0.048);
+      floorPlate.rotation.x = 0.42;
+      magGroup.add(floorPlate);
+
+      if (hasBullet) {
+        const brassMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.85, roughness: 0.25 });
+        const copperMat = new THREE.MeshStandardMaterial({ color: 0xb87333, metalness: 0.85, roughness: 0.3 });
+        const casing = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.0055, 0.035, 10), brassMat);
+        casing.rotation.x = Math.PI / 2;
+        casing.position.set(0, 0.016, -0.005);
+        magGroup.add(casing);
+
+        const tip = new THREE.Mesh(new THREE.ConeGeometry(0.005, 0.018, 10), copperMat);
+        tip.rotation.x = -Math.PI / 2;
+        tip.position.set(0, 0.016, -0.031);
+        magGroup.add(tip);
+      }
+
+      return magGroup;
+    }
+
+    function buildAK47() {
+      akGroup = new THREE.Group();
+      akModelContainer = new THREE.Group();
+      akGroup.add(akModelContainer);
+
+      const gunMetal = new THREE.MeshStandardMaterial({ color: 0x1d1f21, metalness: 0.85, roughness: 0.32 });
+      const darkSteel = new THREE.MeshStandardMaterial({ color: 0x111214, metalness: 0.9, roughness: 0.25 });
+      const woodMat = new THREE.MeshStandardMaterial({
+        map: createWoodTexture(),
+        roughness: 0.55,
+        metalness: 0.05
+      });
+
+      const fallbackGroup = new THREE.Group();
+
+      const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.058, 0.25), gunMetal);
+      receiver.position.set(0, 0.01, -0.02);
+      fallbackGroup.add(receiver);
+
+      const dustCover = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.017, 0.018, 0.24, 12, 1, false, 0, Math.PI),
+        gunMetal
+      );
+      dustCover.rotation.z = Math.PI / 2;
+      dustCover.rotation.y = Math.PI / 2;
+      dustCover.position.set(0, 0.039, -0.02);
+      fallbackGroup.add(dustCover);
+
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.01, 0.42, 14), darkSteel);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.024, -0.34);
+      fallbackGroup.add(barrel);
+
+      const muzzleBrake = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.035, 14), darkSteel);
+      muzzleBrake.rotation.x = Math.PI / 2;
+      muzzleBrake.position.set(0, 0.024, -0.56);
+      fallbackGroup.add(muzzleBrake);
+
+      const gasTube = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.19, 12), gunMetal);
+      gasTube.rotation.x = Math.PI / 2;
+      gasTube.position.set(0, 0.044, -0.23);
+      fallbackGroup.add(gasTube);
+
+      const gasBlock = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.032, 0.028), darkSteel);
+      gasBlock.position.set(0, 0.034, -0.33);
+      fallbackGroup.add(gasBlock);
+
+      const frontSightBase = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.038, 0.022), darkSteel);
+      frontSightBase.position.set(0, 0.042, -0.52);
+      fallbackGroup.add(frontSightBase);
+
+      const rearSight = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.016, 0.045), darkSteel);
+      rearSight.position.set(0, 0.052, -0.14);
+      fallbackGroup.add(rearSight);
+
+      const lowerHandguard = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.036, 0.16), woodMat);
+      lowerHandguard.position.set(0, 0.016, -0.22);
+      fallbackGroup.add(lowerHandguard);
+
+      const upperHandguard = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.15, 12), woodMat);
+      upperHandguard.rotation.x = Math.PI / 2;
+      upperHandguard.position.set(0, 0.042, -0.22);
+      fallbackGroup.add(upperHandguard);
+
+      const stock = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.085, 0.24), woodMat);
+      stock.position.set(0, -0.015, 0.21);
+      stock.rotation.x = -0.14;
+      fallbackGroup.add(stock);
+
+      const grip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.095, 0.042), woodMat);
+      grip.position.set(0, -0.05, 0.055);
+      grip.rotation.x = 0.28;
+      fallbackGroup.add(grip);
+
+      const triggerGuard = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.003, 8, 16, Math.PI), darkSteel);
+      triggerGuard.rotation.y = Math.PI / 2;
+      triggerGuard.rotation.z = Math.PI;
+      triggerGuard.position.set(0, -0.02, 0.015);
+      fallbackGroup.add(triggerGuard);
+
+      akModelContainer.add(fallbackGroup);
+
+      const loader = new GLTFLoader();
+      const externalModelUrl = 'https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/MosquitoInAmber/glTF-Binary/MosquitoInAmber.glb';
+
+      const boltGeo = new THREE.BoxGeometry(0.028, 0.014, 0.022);
+      const boltMat = new THREE.MeshStandardMaterial({ color: 0xb0b5ba, metalness: 0.95, roughness: 0.2 });
+      boltMesh = new THREE.Mesh(boltGeo, boltMat);
+      boltStartZ = -0.04;
+      boltMesh.position.set(0.028, 0.028, boltStartZ);
+      akGroup.add(boltMesh);
+
+      magWellPoint = new THREE.Object3D();
+      magWellPoint.position.set(0, -0.025, -0.07);
+      akGroup.add(magWellPoint);
+
+      magInGun = createDetailedMagazine(true);
+      magWellPoint.add(magInGun);
+
+      muzzlePoint = new THREE.Object3D();
+      muzzlePoint.position.set(0, 0.024, -0.58);
+      akGroup.add(muzzlePoint);
+
+      hudCanvas = document.createElement('canvas');
+      hudCanvas.width = 256;
+      hudCanvas.height = 96;
+      hudContext = hudCanvas.getContext('2d');
+      hudTexture = new THREE.CanvasTexture(hudCanvas);
+      const hudMat = new THREE.MeshBasicMaterial({ map: hudTexture, transparent: true });
+      hudMesh = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 0.052), hudMat);
+      hudMesh.position.set(0, 0.11, 0.02);
+      akGroup.add(hudMesh);
+
+      updateHUD();
+      return akGroup;
+    }
+
+    function updateHUD() {
+      if (!hudContext) return;
+      hudContext.clearRect(0, 0, 256, 96);
+      hudContext.fillStyle = 'rgba(15, 20, 25, 0.8)';
+      hudContext.beginPath();
+      hudContext.roundRect(4, 4, 248, 88, 12);
+      hudContext.fill();
+      hudContext.strokeStyle = '#ff9800';
+      hudContext.lineWidth = 3;
+      hudContext.stroke();
+
+      hudContext.fillStyle = '#ffffff';
+      hudContext.font = 'bold 24px sans-serif';
+      const magStatus = isMagInserted ? `${ammoInMag} / 30` : 'KEIN MAG!';
+      hudContext.fillText(`MUN: ${magStatus}`, 18, 38);
+
+      hudContext.font = '18px sans-serif';
+      hudContext.fillStyle = chamberedRound ? '#4caf50' : '#ff5252';
+      hudContext.fillText(chamberedRound ? '● BEREIT' : '○ DURCHLADEN!', 18, 70);
+
+      hudContext.fillStyle = '#ff9800';
+      hudContext.fillText(`PUNKTE: ${score}`, 145, 70);
+
+      hudTexture.needsUpdate = true;
+    }
+
+    function updateSpawnBoxVisuals() {
+      if (spawnZoneMesh) {
+        scene.remove(spawnZoneMesh);
+        spawnZoneMesh = null;
+      }
+      if (pointX && pointY) {
+        const minX = Math.min(pointX.x, pointY.x);
+        const maxX = Math.max(pointX.x, pointY.x);
+        const minZ = Math.min(pointX.z, pointY.z);
+        const maxZ = Math.max(pointX.z, pointY.z);
+        const avgY = (pointX.y + pointY.y) / 2;
+
+        const width = Math.max(0.3, maxX - minX);
+        const depth = Math.max(0.3, maxZ - minZ);
+
+        const zoneGeo = new THREE.PlaneGeometry(width, depth);
+        zoneGeo.rotateX(-Math.PI / 2);
+        const zoneMat = new THREE.MeshBasicMaterial({
+          color: 0xff3d00,
+          transparent: true,
+          opacity: 0.25,
+          side: THREE.DoubleSide
+        });
+        spawnZoneMesh = new THREE.Mesh(zoneGeo, zoneMat);
+        spawnZoneMesh.position.set((minX + maxX) / 2, avgY + 0.005, (minZ + maxZ) / 2);
+
+        const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(width, 0.08, depth));
+        const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0xff9800 }));
+        line.position.y = 0.04;
+        spawnZoneMesh.add(line);
+
+        scene.add(spawnZoneMesh);
+      }
+    }
+
+    function createPointMarker(pos, color) {
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(0.06, 0.09, 24).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: color, side: THREE.DoubleSide })
+      );
+      ring.position.copy(pos);
+      ring.position.y += 0.01;
+      scene.add(ring);
+      return ring;
+    }
+
+    function init() {
+      scene = new THREE.Scene();
+      camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 30);
+
+      const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444455, 1.4);
+      scene.add(hemiLight);
+
+      const dirLight = new THREE.DirectionalLight(0xfff5e6, 1.8);
+      dirLight.position.set(2, 5, 3);
+      scene.add(dirLight);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.xr.enabled = true;
+      document.body.appendChild(renderer.domElement);
+
+      document.body.appendChild(ARButton.createButton(renderer, {
+        requiredFeatures: ['hit-test'],
+        optionalFeatures: ['dom-overlay'],
+        domOverlay: { root: document.getElementById('overlay') }
+      }));
+
+      reticle = new THREE.Mesh(
+        new THREE.RingGeometry(0.08, 0.11, 32).rotateX(-Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: 0x00e5ff })
+      );
+      reticle.matrixAutoUpdate = false;
+      reticle.visible = false;
+      scene.add(reticle);
+
+      controllerRight = renderer.xr.getController(0);
+      controllerLeft = renderer.xr.getController(1);
+      scene.add(controllerRight);
+      scene.add(controllerLeft);
+
+      const weapon = buildAK47();
+      weapon.rotation.x = -0.15;
+      controllerRight.add(weapon);
+
+      const leftHandMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.035, 16, 16),
+        new THREE.MeshStandardMaterial({ color: 0x448aff, transparent: true, opacity: 0.6 })
+      );
+      controllerLeft.add(leftHandMesh);
+
+      controllerRight.addEventListener('selectstart', () => {
+        if (!gameStarted && reticle.visible) {
+          const hitPos = new THREE.Vector3().setFromMatrixPosition(reticle.matrix);
+          if (!pointX) {
+            pointX = hitPos.clone();
+            markerX = createPointMarker(pointX, 0x00e676);
+          } else if (!pointY) {
+            pointY = hitPos.clone();
+            markerY = createPointMarker(pointY, 0xff1744);
+            updateSpawnBoxVisuals();
+            gameStarted = true;
+            reticle.visible = false;
+          }
+          return;
+        }
+        controllerRight.userData.isFiring = true;
+      });
+
+      controllerRight.addEventListener('selectend', () => {
+        controllerRight.userData.isFiring = false;
+      });
+
+      controllerRight.addEventListener('squeezestart', () => {
+        if (isMagInserted) ejectMagazine();
+      });
+
+      controllerLeft.addEventListener('squeezestart', () => {
+        const leftPos = new THREE.Vector3();
+        controllerLeft.getWorldPosition(leftPos);
+
+        const boltPos = new THREE.Vector3();
+        boltMesh.getWorldPosition(boltPos);
+
+        if (leftPos.distanceTo(boltPos) < 0.14) {
+          grabbingBolt = true;
+          return;
+        }
+
+        if (!magInLeftHand) {
+          magInLeftHand = createDetailedMagazine(true);
+          magInLeftHand.position.set(0, -0.05, 0);
+          controllerLeft.add(magInLeftHand);
+          playSound('magin');
+        }
+      });
+
+      controllerLeft.addEventListener('squeezeend', () => {
+        if (grabbingBolt) {
+          grabbingBolt = false;
+          boltMesh.position.z = boltStartZ;
+          if (isBoltPulled) {
+            isBoltPulled = false;
+            if (isMagInserted && ammoInMag > 0 && !chamberedRound) {
+              ammoInMag--;
+              chamberedRound = true;
+              playSound('bolt');
+              updateHUD();
+            }
+          }
+        }
+      });
+
+      window.addEventListener('resize', onWindowResize);
+      renderer.setAnimationLoop(render);
+    }
+
+    function ejectMagazine() {
+      if (!isMagInserted) return;
+      isMagInserted = false;
+      magInGun.visible = false;
+      playSound('magout');
+
+      const dropped = createDetailedMagazine(ammoInMag > 0);
+      magWellPoint.getWorldPosition(dropped.position);
+      magWellPoint.getWorldQuaternion(dropped.quaternion);
+      scene.add(dropped);
+      droppedMags.push({ mesh: dropped, velY: -0.5, rotSpeed: (Math.random() - 0.5) * 6, time: 0 });
+      updateHUD();
+    }
+
+    function fireBullet() {
+      if (!chamberedRound) {
+        playSound('dryfire');
+        return;
+      }
+
+      playSound('shoot');
+
+      const bullet = new THREE.Mesh(
+        new THREE.SphereGeometry(0.012, 8, 8),
+        new THREE.MeshBasicMaterial({ color: 0xffd54f })
+      );
+      const startPos = new THREE.Vector3();
+      const quat = new THREE.Quaternion();
+      muzzlePoint.getWorldPosition(startPos);
+      muzzlePoint.getWorldQuaternion(quat);
+
+      bullet.position.copy(startPos);
+      const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(quat).normalize();
+      scene.add(bullet);
+      bullets.push({ mesh: bullet, dir: dir, speed: 24, life: 0 });
+
+      const casing = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.004, 0.0045, 0.03, 6),
+        new THREE.MeshStandardMaterial({ color: 0xd4af37, metalness: 0.8 })
+      );
+      boltMesh.getWorldPosition(casing.position);
+      scene.add(casing);
+      casings.push({
+        mesh: casing,
+        vel: new THREE.Vector3(1.5 + Math.random(), 1.5 + Math.random(), (Math.random() - 0.5)),
+        life: 0
+      });
+
+      akModelContainer.position.z = 0.025;
+      akModelContainer.rotation.x = 0.06;
+
+      if (isMagInserted && ammoInMag > 0) {
+        ammoInMag--;
+        chamberedRound = true;
+      } else {
+        chamberedRound = false;
+      }
+      updateHUD();
+    }
+
+    function spawnEnemy() {
+      if (!pointX || !pointY) return;
+
+      const minX = Math.min(pointX.x, pointY.x);
+      const maxX = Math.max(pointX.x, pointY.x);
+      const minZ = Math.min(pointX.z, pointY.z);
+      const maxZ = Math.max(pointX.z, pointY.z);
+      const groundY = (pointX.y + pointY.y) / 2;
+
+      const spawnX = minX + Math.random() * (maxX - minX);
+      const spawnZ = minZ + Math.random() * (maxZ - minZ);
+
+      const enemyGroup = new THREE.Group();
+      const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd32f2f, roughness: 0.5 });
+      const headMat = new THREE.MeshStandardMaterial({ color: 0xffcc80, roughness: 0.6 });
+
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.65, 8, 16), bodyMat);
+      body.position.y = 0.55;
+      enemyGroup.add(body);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 16), headMat);
+      head.position.y = 1.12;
+      enemyGroup.add(head);
+
+      enemyGroup.position.set(spawnX, groundY, spawnZ);
+      scene.add(enemyGroup);
+
+      const speed = 0.35 + Math.random() * 0.2;
+      enemies.push({ mesh: enemyGroup, hp: 3, speed: speed });
+    }
+
+    function checkControllerButtons(session) {
+      for (const source of session.inputSources) {
+        if (source.gamepad && source.handedness === 'right') {
+          const btnA = source.gamepad.buttons[4];
+          const btnB = source.gamepad.buttons[5];
+          if ((btnA && btnA.pressed) || (btnB && btnB.pressed)) {
+            if (gameStarted || pointX) {
+              pointX = null;
+              pointY = null;
+              gameStarted = false;
+              if (markerX) { scene.remove(markerX); markerX = null; }
+              if (markerY) { scene.remove(markerY); markerY = null; }
+              if (spawnZoneMesh) { scene.remove(spawnZoneMesh); spawnZoneMesh = null; }
+              enemies.forEach(e => scene.remove(e.mesh));
+              enemies = [];
+            }
+          }
+        }
+      }
+    }
+
+    function onWindowResize() {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    function render(timestamp, frame) {
+      const dt = 0.016;
+
+      if (frame) {
+        const referenceSpace = renderer.xr.getReferenceSpace();
+        const session = renderer.xr.getSession();
+
+        checkControllerButtons(session);
+
+        if (!gameStarted) {
+          if (!hitTestSourceRequested) {
+            session.requestReferenceSpace('viewer').then((viewerSpace) => {
+              session.requestHitTestSource({ space: viewerSpace }).then((source) => {
+                hitTestSource = source;
+              });
+            });
+            hitTestSourceRequested = true;
+          }
+
+          if (hitTestSource) {
+            const hitTestResults = frame.getHitTestResults(hitTestSource);
+            if (hitTestResults.length > 0) {
+              const hit = hitTestResults[0];
+              reticle.visible = true;
+              reticle.matrix.fromArray(hit.getPose(referenceSpace).transform.matrix);
+              reticle.material.color.setHex(!pointX ? 0x00e676 : 0xff1744);
+            } else {
+              reticle.visible = false;
+            }
+          }
+        }
+      }
+
+      if (akModelContainer) {
+        akModelContainer.position.z = THREE.MathUtils.lerp(akModelContainer.position.z, 0, 0.25);
+        akModelContainer.rotation.x = THREE.MathUtils.lerp(akModelContainer.rotation.x, 0, 0.25);
+      }
+
+      if (gameStarted && controllerRight.userData.isFiring) {
+        if (timestamp - lastFireTime > fireRate) {
+          fireBullet();
+          lastFireTime = timestamp;
+        }
+      }
+
+      if (magInLeftHand) {
+        const leftMagPos = new THREE.Vector3();
+        const wellPos = new THREE.Vector3();
+        magInLeftHand.getWorldPosition(leftMagPos);
+        magWellPoint.getWorldPosition(wellPos);
+
+        const dist = leftMagPos.distanceTo(wellPos);
+        if (dist < 0.13) {
+          if (isMagInserted) {
+            ejectMagazine();
+          } else {
+            controllerLeft.remove(magInLeftHand);
+            magInLeftHand = null;
+            isMagInserted = true;
+            magInGun.visible = true;
+            ammoInMag = 30;
+            playSound('magin');
+            updateHUD();
+          }
+        }
+      }
+
+      if (grabbingBolt) {
+        const leftPos = new THREE.Vector3();
+        controllerLeft.getWorldPosition(leftPos);
+        akGroup.worldToLocal(leftPos);
+        const pullZ = THREE.MathUtils.clamp(leftPos.z, boltStartZ, boltStartZ + 0.09);
+        boltMesh.position.z = pullZ;
+        if (pullZ > boltStartZ + 0.06) {
+          isBoltPulled = true;
+        }
+      }
+
+      if (gameStarted && timestamp - lastSpawnTime > spawnInterval) {
+        spawnEnemy();
+        lastSpawnTime = timestamp;
+      }
+
+      const playerPos = new THREE.Vector3();
+      camera.getWorldPosition(playerPos);
+
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        const e = enemies[i];
+        const target = new THREE.Vector3(playerPos.x, e.mesh.position.y, playerPos.z);
+        const dir = target.clone().sub(e.mesh.position);
+        const dist = dir.length();
+
+        if (dist > 0.6) {
+          dir.normalize();
+          e.mesh.position.addScaledVector(dir, e.speed * dt);
+          e.mesh.lookAt(target);
+        } else {
+          scene.remove(e.mesh);
+          enemies.splice(i, 1);
+          score = Math.max(0, score - 5);
+          updateHUD();
+        }
+      }
+
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const b = bullets[i];
+        b.mesh.position.addScaledVector(b.dir, b.speed * dt);
+        b.life += dt;
+
+        let hit = false;
+        for (let j = enemies.length - 1; j >= 0; j--) {
+          const e = enemies[j];
+          const enemyCenter = e.mesh.position.clone().add(new THREE.Vector3(0, 0.7, 0));
+          if (b.mesh.position.distanceTo(enemyCenter) < 0.45) {
+            e.hp--;
+            hit = true;
+            if (e.hp <= 0) {
+              scene.remove(e.mesh);
+              enemies.splice(j, 1);
+              score += 10;
+              updateHUD();
+            }
+            break;
+          }
+        }
+
+        if (hit || b.life > 1.5) {
+          scene.remove(b.mesh);
+          bullets.splice(i, 1);
+        }
+      }
+
+      for (let i = casings.length - 1; i >= 0; i--) {
+        const c = casings[i];
+        c.vel.y -= 9.8 * dt;
+        c.mesh.position.addScaledVector(c.vel, dt);
+        c.mesh.rotation.x += 12 * dt;
+        c.life += dt;
+        if (c.life > 1.2) {
+          scene.remove(c.mesh);
+          casings.splice(i, 1);
+        }
+      }
+
+      for (let i = droppedMags.length - 1; i >= 0; i--) {
+        const m = droppedMags[i];
+        m.velY -= 9.8 * dt;
+        m.mesh.position.y += m.velY * dt;
+        m.mesh.rotation.x += m.rotSpeed * dt;
+        m.time += dt;
+        if (m.time > 2.5) {
+          scene.remove(m.mesh);
+          droppedMags.splice(i, 1);
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    init();
+  </script>
+</body>
+</html>
