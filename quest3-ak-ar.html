@@ -1,0 +1,612 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quest 3 Mixed Reality AK-47 Wave Shooter</title>
+    <style>
+        body {
+            margin: 0;
+            background-color: #111;
+            color: white;
+            font-family: sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #info {
+            text-align: center;
+            max-width: 600px;
+            padding: 20px;
+            background: rgba(0,0,0,0.85);
+            border-radius: 12px;
+            border: 1px solid #333;
+        }
+        button {
+            padding: 15px 30px;
+            font-size: 20px;
+            font-weight: bold;
+            background: #e63946;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div id="info">
+        <h1>Quest 3 Mixed Reality: AK-47 Defense</h1>
+        <p><strong>Steuerung:</strong><br>
+        1. Ziele auf den Boden &amp; drücke den <strong>rechten Trigger</strong>, um den Spawn-Punkt zu setzen.<br>
+        2. <strong>Rechter Trigger:</strong> Schießen.<br>
+        3. <strong>Nachladen (Taktisch / AK-Style):</strong><br>
+           - Greife mit der <strong>linken Hand (Grip-Taste)</strong> an Hüfte/Bauch für ein neues Magazin.<br>
+           - Schlage mit dem neuen Magazin gegen das alte Magazin (oder drücke rechte Grip-Taste), um es abzuwerfen.<br>
+           - Stecke das neue Magazin ein.<br>
+           - Greife mit der linken Hand den <strong>Ladehebel (Bolt)</strong> rechts an der AK und ziehe ihn zurück!</p>
+    </div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+        let camera, scene, renderer;
+        let controllerR, controllerL;
+        let hitTestSource = null;
+        let hitTestSourceRequested = false;
+
+        // Spiel-Status
+        let reticle;
+        let spawnPoint = null;
+        let wave = 1;
+        let enemiesToSpawn = 0;
+        let enemies = [];
+        let droppedMags = [];
+        let bullets = [];
+        let lastSpawnTime = 0;
+
+        // AK-47 & Nachlade-System
+        let akGroup, magMesh, boltMesh, muzzlePoint;
+        let ammo = 30;
+        const maxAmmo = 30;
+        let hasMagInserted = true;
+        let isChambered = true;
+        let heldMag = null;
+        let isPullingBolt = false;
+        let boltStartZ = 0;
+        let lastShotTime = 0;
+
+        // Audio Context für Soundeffekte (synthetisch, keine externen Audiodateien nötig)
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        init();
+        animate();
+
+        function init() {
+            scene = new THREE.Scene();
+
+            camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.01, 40);
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.xr.enabled = true;
+            document.body.appendChild(renderer.domElement);
+
+            // Beleuchtung
+            const light = new THREE.HemisphereLight(0xffffff, 0x444444, 1.5);
+            light.position.set(0, 4, 0);
+            scene.add(light);
+
+            const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+            dirLight.position.set(1, 3, 2);
+            scene.add(dirLight);
+
+            // AR Button mit Hit-Test und Depth-Sensing / Hand-Tracking
+            const arButton = ARButton.createButton(renderer, {
+                requiredFeatures: ['hit-test'],
+                optionalFeatures: ['depth-sensing', 'hand-tracking'],
+                depthSensing: {
+                    usagePreference: ['cpu-optimized', 'gpu-optimized'],
+                    dataFormatPreference: ['luminance-alpha', 'float32']
+                }
+            });
+            document.body.appendChild(arButton);
+
+            // Zielkreis für Spawn-Punkt
+            reticle = new THREE.Mesh(
+                new THREE.RingGeometry(0.15, 0.2, 32).rotateX(-Math.PI / 2),
+                new THREE.MeshBasicMaterial({ color: 0x00ff88 })
+            );
+            reticle.matrixAutoUpdate = false;
+            reticle.visible = false;
+            scene.add(reticle);
+
+            // Controller Setup
+            controllerR = renderer.xr.getController(0); // Rechts (Waffe)
+            controllerL = renderer.xr.getController(1); // Links (Interaktion/Magazin)
+            scene.add(controllerR);
+            scene.add(controllerL);
+
+            // AK-47 bauen & an rechten Controller hängen
+            buildAK47();
+            controllerR.add(akGroup);
+
+            // Linke Hand Visualisierung (als oberster Layer gerendert)
+            const handGeo = new THREE.SphereGeometry(0.035, 16, 16);
+            const handMat = new THREE.MeshStandardMaterial({ color: 0x3a86ff, roughness: 0.4 });
+            const leftHandMesh = new THREE.Mesh(handGeo, handMat);
+            leftHandMesh.renderOrder = 999;
+            controllerL.add(leftHandMesh);
+
+            // Events
+            controllerR.addEventListener('selectstart', onRightTriggerDown);
+            controllerR.addEventListener('selectend', onRightTriggerUp);
+            controllerR.addEventListener('squeezestart', ejectMagazine);
+
+            controllerL.addEventListener('squeezestart', onLeftGripDown);
+            controllerL.addEventListener('squeezeend', onLeftGripUp);
+
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function buildAK47() {
+            akGroup = new THREE.Group();
+            akGroup.rotation.x = -0.35;
+            akGroup.position.set(0, -0.02, -0.05);
+
+            const metalMat = new THREE.MeshStandardMaterial({ color: 0x222222, metalness: 0.8, roughness: 0.3 });
+            const woodMat = new THREE.MeshStandardMaterial({ color: 0x6f3b1e, roughness: 0.6 });
+
+            // Gehäuse (Receiver)
+            const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.06, 0.28), metalMat);
+            akGroup.add(receiver);
+
+            // Lauf
+            const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.35, 12), metalMat);
+            barrel.rotation.x = Math.PI / 2;
+            barrel.position.set(0, 0.015, -0.3);
+            akGroup.add(barrel);
+
+            // Handschutz (Holz)
+            const handguard = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.045, 0.16), woodMat);
+            handguard.position.set(0, 0.01, -0.2);
+            akGroup.add(handguard);
+
+            // Schulterstütze (Holz)
+            const stock = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.08, 0.22), woodMat);
+            stock.position.set(0, -0.02, 0.24);
+            stock.rotation.x = 0.15;
+            akGroup.add(stock);
+
+            // Pistolengriff
+            const grip = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.09, 0.04), woodMat);
+            grip.position.set(0, -0.06, 0.06);
+            grip.rotation.x = -0.25;
+            akGroup.add(grip);
+
+            // Ladehebel (Bolt Handle - rechts an der AK)
+            boltMesh = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.012, 0.015), metalMat);
+            boltMesh.position.set(0.03, 0.015, -0.05);
+            boltStartZ = boltMesh.position.z;
+            akGroup.add(boltMesh);
+
+            // Mündungspunkt
+            muzzlePoint = new THREE.Object3D();
+            muzzlePoint.position.set(0, 0.015, -0.48);
+            akGroup.add(muzzlePoint);
+
+            // Magazin erstellen
+            magMesh = createMagMesh();
+            magMesh.position.set(0, -0.09, -0.06);
+            magMesh.rotation.x = 0.25;
+            akGroup.add(magMesh);
+        }
+
+        function createMagMesh() {
+            const magMat = new THREE.MeshStandardMaterial({ color: 0xb5541e, roughness: 0.5 });
+            const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.16, 0.065), magMat);
+            return mesh;
+        }
+
+        // --- INTERAKTIONEN ---
+
+        let isTriggerHeld = false;
+
+        function onRightTriggerDown() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            // 1. Spawn-Punkt setzen, falls noch nicht geschehen
+            if (!spawnPoint && reticle.visible) {
+                spawnPoint = new THREE.Vector3();
+                spawnPoint.setFromMatrixPosition(reticle.matrix);
+                reticle.visible = false;
+
+                // Visueller Portal-Ring am Boden
+                const portal = new THREE.Mesh(
+                    new THREE.CylinderGeometry(0.4, 0.4, 0.02, 32),
+                    new THREE.MeshBasicMaterial({ color: 0xff0044, transparent: true, opacity: 0.6 })
+                );
+                portal.position.copy(spawnPoint);
+                scene.add(portal);
+
+                startWave(1);
+                return;
+            }
+
+            isTriggerHeld = true;
+        }
+
+        function onRightTriggerUp() {
+            isTriggerHeld = false;
+        }
+
+        function onLeftGripDown() {
+            const leftPos = new THREE.Vector3();
+            controllerL.getWorldPosition(leftPos);
+
+            const headPos = new THREE.Vector3();
+            camera.getWorldPosition(headPos);
+
+            const boltWorldPos = new THREE.Vector3();
+            boltMesh.getWorldPosition(boltWorldPos);
+
+            // Prüfen 1: Greift die Hand den Ladehebel (Bolt)?
+            if (leftPos.distanceTo(boltWorldPos) < 0.12) {
+                isPullingBolt = true;
+                playSound('click');
+                return;
+            }
+
+            // Prüfen 2: Greift die Hand an Hüfte oder Bauch (mind. 35cm unter dem Kopf) für neues Magazin?
+            if (!heldMag && (headPos.y - leftPos.y) > 0.35) {
+                heldMag = createMagMesh();
+                heldMag.rotation.x = 0.5;
+                controllerL.add(heldMag);
+                playSound('click');
+            }
+        }
+
+        function onLeftGripUp() {
+            if (isPullingBolt) {
+                isPullingBolt = false;
+                boltMesh.position.z = boltStartZ;
+            }
+            if (heldMag) {
+                dropMagazineToFloor(heldMag);
+                controllerL.remove(heldMag);
+                heldMag = null;
+            }
+        }
+
+        function ejectMagazine() {
+            if (!hasMagInserted) return;
+            hasMagInserted = false;
+            ammo = 0;
+            akGroup.remove(magMesh);
+            dropMagazineToFloor(magMesh);
+            playSound('click');
+        }
+
+        function dropMagazineToFloor(meshToDrop) {
+            const worldPos = new THREE.Vector3();
+            const worldQuat = new THREE.Quaternion();
+            meshToDrop.getWorldPosition(worldPos);
+            meshToDrop.getWorldQuaternion(worldQuat);
+
+            const dropped = createMagMesh();
+            dropped.position.copy(worldPos);
+            dropped.quaternion.copy(worldQuat);
+            scene.add(dropped);
+
+            const floorY = spawnPoint ? spawnPoint.y + 0.02 : 0.02;
+
+            droppedMags.push({
+                mesh: dropped,
+                velY: 0,
+                floorY: floorY,
+                spawnTime: performance.now()
+            });
+        }
+
+        function shoot() {
+            const now = performance.now();
+            if (now - lastShotTime < 110) return;
+            lastShotTime = now;
+
+            if (!isChambered) {
+                playSound('dryfire');
+                isTriggerHeld = false;
+                return;
+            }
+
+            playSound('shoot');
+
+            // Mündungsfeuer & Kugel
+            const startPos = new THREE.Vector3();
+            const startQuat = new THREE.Quaternion();
+            muzzlePoint.getWorldPosition(startPos);
+            muzzlePoint.getWorldQuaternion(startQuat);
+
+            const bullet = new THREE.Mesh(
+                new THREE.SphereGeometry(0.015, 8, 8),
+                new THREE.MeshBasicMaterial({ color: 0xffdd00 })
+            );
+            bullet.position.copy(startPos);
+            const direction = new THREE.Vector3(0, 0, -1).applyQuaternion(startQuat);
+            scene.add(bullet);
+
+            bullets.push({ mesh: bullet, dir: direction, speed: 25, life: 2.0 });
+
+            // Rückstoß-Animation
+            akGroup.position.z += 0.025;
+            akGroup.rotation.x += 0.04;
+
+            // Munitionslogik
+            if (hasMagInserted && ammo > 0) {
+                ammo--;
+            } else {
+                isChambered = false;
+            }
+        }
+
+        // --- WAVE & GEGNER SYSTEM ---
+
+        function startWave(waveNum) {
+            wave = waveNum;
+            enemiesToSpawn = 3 + (wave * 2);
+        }
+
+        function spawnEnemy() {
+            if (!spawnPoint) return;
+
+            const enemyGroup = new THREE.Group();
+
+            // Körper (Roter Taktik-Gegner)
+            const body = new THREE.Mesh(
+                new THREE.CapsuleGeometry(0.22, 0.9, 8, 16),
+                new THREE.MeshStandardMaterial({ color: 0xd90429, roughness: 0.4 })
+            );
+            body.position.y = 0.67;
+            enemyGroup.add(body);
+
+            // Kopf (für Headshots)
+            const head = new THREE.Mesh(
+                new THREE.SphereGeometry(0.16, 16, 16),
+                new THREE.MeshStandardMaterial({ color: 0x2b2d42 })
+            );
+            head.position.y = 1.35;
+            enemyGroup.add(head);
+
+            // Leichter Versatz um den Spawn-Punkt
+            const angle = Math.random() * Math.PI * 2;
+            const radius = Math.random() * 0.4;
+            enemyGroup.position.set(
+                spawnPoint.x + Math.cos(angle) * radius,
+                spawnPoint.y,
+                spawnPoint.z + Math.sin(angle) * radius
+            );
+
+            scene.add(enemyGroup);
+            enemies.push({
+                mesh: enemyGroup,
+                hp: 100 + (wave * 15),
+                speed: 0.6 + (wave * 0.08)
+            });
+        }
+
+        // --- UPDATE LOOP ---
+
+        function updateGame(dt) {
+            const now = performance.now();
+
+            // Rückstoß sanft zurücksetzen
+            akGroup.position.z = THREE.MathUtils.lerp(akGroup.position.z, -0.05, 0.2);
+            akGroup.rotation.x = THREE.MathUtils.lerp(akGroup.rotation.x, -0.35, 0.2);
+
+            if (isTriggerHeld) shoot();
+
+            // 1. Nachlade-Interaktionen prüfen
+            const magWellPos = new THREE.Vector3(0, -0.09, -0.06);
+            akGroup.localToWorld(magWellPos);
+
+            if (heldMag) {
+                const heldPos = new THREE.Vector3();
+                heldMag.getWorldPosition(heldPos);
+
+                // Taktischer AK-Magazin-Kick: Neues Magazin schlägt altes raus
+                if (hasMagInserted && heldPos.distanceTo(magWellPos) < 0.14) {
+                    ejectMagazine();
+                }
+                // Neues Magazin einrasten
+                else if (!hasMagInserted && heldPos.distanceTo(magWellPos) < 0.11) {
+                    controllerL.remove(heldMag);
+                    heldMag = null;
+                    hasMagInserted = true;
+                    ammo = maxAmmo;
+                    akGroup.add(magMesh);
+                    playSound('magin');
+                }
+            }
+
+            // 2. Ladehebel (Bolt) ziehen
+            if (isPullingBolt) {
+                const leftLocalPos = akGroup.worldToLocal(controllerL.getWorldPosition(new THREE.Vector3()));
+                const pullDistance = THREE.MathUtils.clamp(leftLocalPos.z - boltStartZ, 0, 0.09);
+                boltMesh.position.z = boltStartZ + pullDistance;
+
+                if (pullDistance > 0.065 && !isChambered && hasMagInserted && ammo > 0) {
+                    isChambered = true;
+                    ammo--;
+                    playSound('bolt');
+                }
+            }
+
+            // 3. Liegende Magazine auf dem Boden verwalten (15 Sekunden)
+            for (let i = droppedMags.length - 1; i >= 0; i--) {
+                const item = droppedMags[i];
+                if (item.mesh.position.y > item.floorY) {
+                    item.velY -= 9.81 * dt;
+                    item.mesh.position.y += item.velY * dt;
+                    item.mesh.rotation.x += 4 * dt;
+                    if (item.mesh.position.y <= item.floorY) {
+                        item.mesh.position.y = item.floorY;
+                        item.mesh.rotation.set(Math.PI / 2, 0, item.mesh.rotation.z);
+                    }
+                }
+                if (now - item.spawnTime > 15000) {
+                    scene.remove(item.mesh);
+                    droppedMags.splice(i, 1);
+                }
+            }
+
+            // 4. Kugeln & Treffererkennung
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                const b = bullets[i];
+                b.mesh.position.addScaledVector(b.dir, b.speed * dt);
+                b.life -= dt;
+
+                let hit = false;
+                for (let j = enemies.length - 1; j >= 0; j--) {
+                    const e = enemies[j];
+                    const enemyCenter = e.mesh.position.clone().add(new THREE.Vector3(0, 0.8, 0));
+                    if (b.mesh.position.distanceTo(enemyCenter) < 0.45) {
+                        e.hp -= 35;
+                        hit = true;
+                        if (e.hp <= 0) {
+                            scene.remove(e.mesh);
+                            enemies.splice(j, 1);
+                        }
+                        break;
+                    }
+                }
+
+                if (hit || b.life <= 0) {
+                    scene.remove(b.mesh);
+                    bullets.splice(i, 1);
+                }
+            }
+
+            // 5. Gegner-Spawning & Bewegung zum Spieler
+            if (spawnPoint) {
+                if (enemiesToSpawn > 0 && now - lastSpawnTime > 1800) {
+                    spawnEnemy();
+                    enemiesToSpawn--;
+                    lastSpawnTime = now;
+                } else if (enemiesToSpawn === 0 && enemies.length === 0) {
+                    startWave(wave + 1);
+                }
+
+                const playerPos = new THREE.Vector3();
+                camera.getWorldPosition(playerPos);
+
+                enemies.forEach(e => {
+                    const target = new THREE.Vector3(playerPos.x, spawnPoint.y, playerPos.z);
+                    const dir = target.sub(e.mesh.position);
+                    if (dir.length() > 0.7) {
+                        dir.normalize();
+                        e.mesh.position.addScaledVector(dir, e.speed * dt);
+                        e.mesh.lookAt(playerPos.x, spawnPoint.y, playerPos.z);
+                    }
+                });
+            }
+        }
+
+        // Synthetische Soundeffekte
+        function playSound(type) {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            const now = audioCtx.currentTime;
+            if (type === 'shoot') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(160, now);
+                osc.frequency.exponentialRampToValueAtTime(30, now + 0.12);
+                gain.gain.setValueAtTime(0.4, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.12);
+                osc.start(now);
+                osc.stop(now + 0.12);
+            } else if (type === 'magin' || type === 'bolt') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(600, now);
+                osc.frequency.setValueAtTime(900, now + 0.04);
+                gain.gain.setValueAtTime(0.25, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.09);
+                osc.start(now);
+                osc.stop(now + 0.09);
+            } else if (type === 'click' || type === 'dryfire') {
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(450, now);
+                gain.gain.setValueAtTime(0.15, now);
+                gain.gain.exponentialRampToValueAtTime(0.01, now + 0.05);
+                osc.start(now);
+                osc.stop(now + 0.05);
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        let prevTime = performance.now();
+
+        function animate() {
+            renderer.setAnimationLoop((timestamp, frame) => {
+                const dt = (timestamp - prevTime) / 1000;
+                prevTime = timestamp;
+
+                if (frame) {
+                    const referenceSpace = renderer.xr.getReferenceSpace();
+                    const session = renderer.xr.getSession();
+
+                    if (!hitTestSourceRequested) {
+                        session.requestReferenceSpace('viewer').then((refSpace) => {
+                            session.requestHitTestSource({ space: refSpace }).then((source) => {
+                                hitTestSource = source;
+                            });
+                        });
+                        session.addEventListener('end', () => {
+                            hitTestSourceRequested = false;
+                            hitTestSource = null;
+                        });
+                        hitTestSourceRequested = true;
+                    }
+
+                    // Boden-Erkennung für den Spawn-Punkt
+                    if (hitTestSource && !spawnPoint) {
+                        const hitTestResults = frame.getHitTestResults(hitTestSource);
+                        if (hitTestResults.length > 0) {
+                            const hit = hitTestResults[0];
+                            reticle.visible = true;
+                            reticle.matrix.fromArray(hit.getPose(referenceSpace).transform.matrix);
+                        } else {
+                            reticle.visible = false;
+                        }
+                    }
+                }
+
+                updateGame(dt);
+                renderer.render(scene, camera);
+            });
+        }
+    </script>
+</body>
+</html>
