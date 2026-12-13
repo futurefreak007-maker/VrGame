@@ -1,0 +1,333 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Rift — VR Slice World</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080d18;color:#fff;font:15px system-ui}
+#ui{position:fixed;top:14px;left:14px;z-index:5;max-width:330px;padding:12px 15px;background:#07101dcc;border:1px solid #6be7ff66;border-radius:12px;backdrop-filter:blur(8px);line-height:1.45}
+#ui b{color:#7cecff}#status{color:#a7f4ff}#start{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:6;border:1px solid #7cecff;background:#102b40;color:white;border-radius:12px;padding:16px 22px;font-size:17px}
+#hint{opacity:.8;font-size:12px;margin-top:6px}
+</style>
+</head>
+<body>
+<div id="ui"><b>RIFT WORLD</b><br>Daumen + Zeigefinger zusammenhalten und die Hand bewegen, um eine Schnittlinie zu zeichnen. Loslassen löst den Schnitt aus.<br><span id="status">Status: VR noch nicht gestartet</span><div id="hint">Am besten in der Meta Quest 3 öffnen. Handtracking in den Quest-Einstellungen aktivieren.</div></div>
+<button id="start">VR starten</button>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+
+const statusEl=document.querySelector('#status'), startBtn=document.querySelector('#start');
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x91b8d0);
+scene.fog=new THREE.Fog(0x91b8d0,35,125);
+const camera=new THREE.PerspectiveCamera(70,innerWidth/innerHeight,.05,250);
+const playerRig=new THREE.Group();
+scene.add(playerRig);
+playerRig.add(camera);
+camera.position.set(0,2,7);
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));
+renderer.setSize(innerWidth,innerHeight);
+renderer.xr.enabled=true;
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.outputColorSpace=THREE.SRGBColorSpace;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xc9eaff,0x443b32,2.0));
+const sun=new THREE.DirectionalLight(0xffe2b4,2.7);
+sun.position.set(-25,40,18);sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+sun.shadow.camera.left=-55;sun.shadow.camera.right=55;sun.shadow.camera.top=55;sun.shadow.camera.bottom=-55;
+scene.add(sun);
+
+const mat=(color,roughness=.9)=>new THREE.MeshStandardMaterial({color,roughness});
+const groundMat=mat(0x536b42), rockMat=mat(0x777b79), ruinMat=mat(0x9a8d75), darkMat=mat(0x3e4648);
+const world=new THREE.Group();scene.add(world);
+const destructibles=[];
+const debris=[];
+const handVisuals=[];
+const clock=new THREE.Clock();
+
+function heightAt(x,z){
+  const hills=Math.sin(x*.075)*2.3+Math.cos(z*.085)*2.0+
+    Math.sin((x+z)*.045)*3.2+Math.cos((x-z)*.035)*2.5;
+  const mountain=Math.max(0,Math.sin(x*.023+1.4)*Math.cos(z*.021-.7))*13;
+  const detail=Math.sin(x*.22+z*.13)*.38+Math.cos(z*.19-x*.17)*.32;
+  const natural=Math.max(-1,hills+mountain+detail);
+  // A broad, level clearing guarantees a safe spawn point.
+  const distance=Math.hypot(x,z);
+  const blend=THREE.MathUtils.smoothstep(distance,9,19);
+  return THREE.MathUtils.lerp(0,natural,blend);
+}
+function makeTerrain(){
+  const size=180,segments=150,geo=new THREE.PlaneGeometry(size,size,segments,segments);
+  geo.rotateX(-Math.PI/2);
+  const p=geo.attributes.position;
+  for(let i=0;i<p.count;i++){
+    const x=p.getX(i),z=p.getZ(i);
+    p.setY(i,heightAt(x,z));
+  }
+  geo.computeVertexNormals();
+  const mesh=new THREE.Mesh(geo,groundMat);mesh.receiveShadow=true;world.add(mesh);
+}
+makeTerrain();
+
+function addRock(x,z,s=1){
+  const g=new THREE.DodecahedronGeometry(s,1);
+  const m=new THREE.Mesh(g,rockMat);
+  m.position.set(x,heightAt(x,z)+s*.45,z);
+  m.rotation.set(Math.random()*2,Math.random()*2,Math.random()*2);
+  m.scale.set(1+Math.random()*.5,.7+Math.random()*.6,1+Math.random()*.5);
+  m.castShadow=true;m.receiveShadow=true;world.add(m);
+}
+for(let i=0;i<100;i++){
+  const x=(Math.random()-.5)*125,z=(Math.random()-.5)*125;
+  if(Math.hypot(x,z)<21)continue;
+  addRock(x,z,.6+Math.random()*2.2);
+}
+
+function addDestructible(mesh){
+  mesh.castShadow=true;mesh.receiveShadow=true;world.add(mesh);destructibles.push(mesh);return mesh;
+}
+function makeRuin(x,z){
+  const base=heightAt(x,z);
+  // Ruined stone building: separated blocks make slicing readable.
+  const width=3+Math.random()*2,depth=3+Math.random()*2;
+  for(let row=0;row<3;row++){
+    const count=3;
+    for(let i=0;i<count;i++){
+      const w=width/count*.92,h=1.05+Math.random()*.2;
+      const b=new THREE.Mesh(new THREE.BoxGeometry(w,h,depth),row===2?darkMat:ruinMat);
+      b.position.set(x-width/2+w/2+i*w,base+row*1.05+h/2,z+(Math.random()-.5)*.12);
+      b.rotation.y=(Math.random()-.5)*.08;
+      addDestructible(b);
+    }
+  }
+  // Broken pillars and lintel
+  for(let i=0;i<4;i++){
+    const h=1.4+Math.random()*2.5;
+    const p=new THREE.Mesh(new THREE.BoxGeometry(.55,h,.6),ruinMat);
+    p.position.set(x+(i%2?1:-1)*width*.42,base+h/2,z+(i<2?-1:1)*depth*.4);
+    p.rotation.z=(Math.random()-.5)*.12;addDestructible(p);
+  }
+  const lintel=new THREE.Mesh(new THREE.BoxGeometry(width*.9,.45,.65),darkMat);
+  lintel.position.set(x,base+3.45,z);addDestructible(lintel);
+}
+for(let i=0;i<14;i++){
+  const x=(Math.random()-.5)*85,z=(Math.random()-.5)*85;
+  if(Math.hypot(x,z)<22)continue;
+  makeRuin(x,z);
+}
+
+// Decorative distant spires
+for(let i=0;i<22;i++){
+  const x=(Math.random()-.5)*145,z=(Math.random()-.5)*145;
+  const h=5+Math.random()*13;
+  const m=new THREE.Mesh(new THREE.ConeGeometry(2+Math.random()*2,h,5),rockMat);
+  m.position.set(x,heightAt(x,z)+h/2-1,z);m.castShadow=true;world.add(m);
+}
+
+const lineMat=new THREE.MeshBasicMaterial({color:0x5ff6ff});
+const sliceLine=new THREE.Line(new THREE.BufferGeometry(),lineMat);
+sliceLine.visible=false;scene.add(sliceLine);
+const glowMat=new THREE.MeshBasicMaterial({color:0x9afaff,transparent:true,opacity:.22,side:THREE.DoubleSide});
+let slicePoints=[],drawing=false,lastGesture=false;
+const tempVec=new THREE.Vector3();
+
+function createHandVisual(){
+  const group=new THREE.Group();
+  const jointMat=new THREE.MeshBasicMaterial({color:0x8af5ff});
+  const boneMat=new THREE.LineBasicMaterial({color:0x54eaff,transparent:true,opacity:.9});
+  const joints=[];
+  for(let i=0;i<25;i++){
+    const s=new THREE.Mesh(new THREE.SphereGeometry(.012,8,6),jointMat);
+    group.add(s);joints.push(s);
+  }
+  const bones=[];
+  const links=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+  for(const [a,b] of links){
+    const geo=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(),new THREE.Vector3()]);
+    const line=new THREE.Line(geo,boneMat);group.add(line);bones.push({line,a,b});
+  }
+  scene.add(group);return {group,joints,bones};
+}
+function updateHandVisual(v,hand){
+  const names=['wrist','thumb-metacarpal','thumb-phalanx-proximal','thumb-phalanx-distal','thumb-tip',
+  'index-finger-metacarpal','index-finger-phalanx-proximal','index-finger-phalanx-intermediate','index-finger-phalanx-distal','index-finger-tip',
+  'middle-finger-metacarpal','middle-finger-phalanx-proximal','middle-finger-phalanx-intermediate','middle-finger-phalanx-distal','middle-finger-tip',
+  'ring-finger-metacarpal','ring-finger-phalanx-proximal','ring-finger-phalanx-intermediate','ring-finger-phalanx-distal','ring-finger-tip',
+  'pinky-finger-metacarpal','pinky-finger-phalanx-proximal','pinky-finger-phalanx-intermediate','pinky-finger-phalanx-distal','pinky-finger-tip'];
+  const pts=[];
+  for(let i=0;i<names.length;i++){
+    const j=hand.get(names[i]);
+    if(!j){v.joints[i].visible=false;pts.push(null);continue;}
+    const p=new THREE.Vector3(j.transform.position.x,j.transform.position.y,j.transform.position.z);
+    v.joints[i].position.copy(p);v.joints[i].visible=true;pts.push(p);
+  }
+  for(const b of v.bones){
+    if(!pts[b.a]||!pts[b.b])continue;
+    b.line.geometry.setFromPoints([pts[b.a],pts[b.b]]);
+  }
+  return pts;
+}
+function spawnBurst(point,normal){
+  const count=24;
+  for(let i=0;i<count;i++){
+    const size=.12+Math.random()*.28;
+    const d=new THREE.Mesh(new THREE.BoxGeometry(size,size,size),i%3?ruinMat:rockMat);
+    d.position.copy(point).add(new THREE.Vector3((Math.random()-.5)*1.5,(Math.random()-.5)*1.5,(Math.random()-.5)*1.5));
+    d.rotation.set(Math.random()*6,Math.random()*6,Math.random()*6);
+    d.castShadow=true;scene.add(d);
+    const dir=new THREE.Vector3((Math.random()-.5)*2,Math.random()*1.7,(Math.random()-.5)*2).normalize();
+    debris.push({mesh:d,velocity:dir.multiplyScalar(2+Math.random()*6),life:2.5+Math.random()*1.5});
+  }
+  const ring=new THREE.Mesh(new THREE.TorusGeometry(.35,.06,8,32),new THREE.MeshBasicMaterial({color:0x69f5ff}));
+  ring.position.copy(point);ring.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),normal.clone().normalize());scene.add(ring);
+  debris.push({mesh:ring,velocity:new THREE.Vector3(0,1,0),life:.5,ring:true});
+}
+function performSlice(a,b){
+  const dir=b.clone().sub(a);const length=dir.length();
+  if(length<.12)return;
+  dir.normalize();
+  const mid=a.clone().add(b).multiplyScalar(.5);
+  const normal=new THREE.Vector3(-dir.y,dir.x,0).normalize();
+  const reach=Math.min(9,length*1.7+1.5);
+  let hits=0;
+  for(let i=destructibles.length-1;i>=0;i--){
+    const obj=destructibles[i];if(!obj.parent)continue;
+    const pos=new THREE.Vector3();obj.getWorldPosition(pos);
+    const rel=pos.clone().sub(mid);
+    const along=rel.dot(dir),side=Math.abs(rel.dot(normal)),depth=Math.abs(rel.z);
+    if(Math.abs(along)<length*.65+1.3 && side<reach*.55 && depth<reach){
+      obj.parent.remove(obj);destructibles.splice(i,1);spawnBurst(pos,normal);hits++;
+    }
+  }
+  // A broad energy arc makes the cut visible even in open terrain.
+  const arc=new THREE.Mesh(new THREE.PlaneGeometry(Math.max(1,length),Math.max(1,reach)),glowMat.clone());
+  arc.position.copy(mid);arc.quaternion.setFromUnitVectors(new THREE.Vector3(0,0,1),normal);
+  arc.material.opacity=.35;scene.add(arc);debris.push({mesh:arc,velocity:new THREE.Vector3(0,.15,0),life:.32,fade:true});
+  if(hits===0)spawnBurst(mid,normal);
+}
+function pointFromJoint(j){return new THREE.Vector3(j.transform.position.x,j.transform.position.y,j.transform.position.z);}
+
+let xrSession=null;
+startBtn.addEventListener('click',async()=>{
+  if(!navigator.xr){statusEl.textContent='WebXR wird in diesem Browser nicht unterstützt.';return;}
+  try{
+    const supported=await navigator.xr.isSessionSupported('immersive-vr');
+    if(!supported){statusEl.textContent='Immersive VR wird nicht unterstützt.';return;}
+    xrSession=await navigator.xr.requestSession('immersive-vr',{requiredFeatures:['local-floor','hand-tracking'],optionalFeatures:['bounded-floor']});
+    await renderer.xr.setSession(xrSession);
+    startBtn.style.display='none';
+    statusEl.textContent='VR aktiv – warte auf Hände…';
+    xrSession.addEventListener('end',()=>{startBtn.style.display='block';statusEl.textContent='VR beendet';});
+  }catch(e){statusEl.textContent='VR-Start fehlgeschlagen: '+e.message;}
+});
+
+function updateHands(){
+  const session=renderer.xr.getSession();if(!session)return;
+  let found=0;
+  for(const input of session.inputSources){
+    if(!input.hand)continue;
+    found++;
+    let visual=handVisuals[input.handedness];
+    if(!visual)visual=handVisuals[input.handedness]=createHandVisual();
+    const pts=updateHandVisual(visual,input.hand);
+    const thumb=input.hand.get('thumb-tip'),index=input.hand.get('index-finger-tip');
+    if(!thumb||!index)continue;
+    const pinch=pointFromJoint(thumb).distanceTo(pointFromJoint(index))<.035;
+    const tip=pointFromJoint(index);
+    if(pinch&&!visual.wasPinching){
+      visual.wasPinching=true;visual.slicePoints=[tip.clone()];
+    }else if(pinch&&visual.wasPinching){
+      const arr=visual.slicePoints;
+      if(arr[arr.length-1].distanceTo(tip)>.025)arr.push(tip.clone());
+      if(arr.length>35)arr.shift();
+      if(arr.length>1){
+        sliceLine.geometry.dispose();
+        sliceLine.geometry=new THREE.BufferGeometry().setFromPoints(arr);
+        sliceLine.visible=true;
+      }
+    }else if(!pinch&&visual.wasPinching){
+      visual.wasPinching=false;
+      const arr=visual.slicePoints||[];
+      if(arr.length>2)performSlice(arr[0],arr[arr.length-1]);
+      visual.slicePoints=[];sliceLine.visible=false;
+    }
+  }
+  statusEl.textContent=found?'Handtracking aktiv – '+found+' Hand/Hände erkannt':'VR aktiv – Hände noch nicht erkannt';
+}
+
+function updateLocomotion(dt){
+  const session=renderer.xr.getSession();
+  if(!session)return;
+
+  let leftInput=null;
+  for(const input of session.inputSources){
+    if(input.handedness==='left' && input.gamepad){
+      leftInput=input.gamepad;
+      break;
+    }
+  }
+  if(!leftInput)return;
+
+  const axes=leftInput.axes;
+  // WebXR controllers commonly expose thumbstick axes at 2/3;
+  // fall back to 0/1 for devices with a two-axis mapping.
+  let sx=0, sy=0;
+  if(axes.length>=4){sx=axes[2]||0;sy=axes[3]||0;}
+  else if(axes.length>=2){sx=axes[0]||0;sy=axes[1]||0;}
+
+  const deadzone=.16;
+  if(Math.abs(sx)<deadzone)sx=0;
+  if(Math.abs(sy)<deadzone)sy=0;
+  if(sx===0&&sy===0)return;
+
+  // Move relative to the direction the headset is facing.
+  const xrCamera=renderer.xr.getCamera(camera);
+  const forward=new THREE.Vector3();
+  xrCamera.getWorldDirection(forward);
+  forward.y=0;
+  if(forward.lengthSq()<.0001)return;
+  forward.normalize();
+  const right=new THREE.Vector3().crossVectors(forward,new THREE.Vector3(0,1,0)).normalize();
+
+  const move=new THREE.Vector3()
+    .addScaledVector(right,sx)
+    .addScaledVector(forward,-sy);
+
+  if(move.lengthSq()>1)move.normalize();
+  const speed=7.0;
+  playerRig.position.addScaledVector(move,speed*dt);
+
+  // Keep the player's floor at the procedural terrain height.
+  playerRig.position.y=heightAt(playerRig.position.x,playerRig.position.z);
+}
+
+function animate(){
+  const dt=Math.min(clock.getDelta(),.04);
+  updateLocomotion(dt);
+  updateHands();
+  for(let i=debris.length-1;i>=0;i--){
+    const d=debris[i];d.life-=dt;
+    if(d.fade){d.mesh.material.opacity=Math.max(0,d.life/.32);}
+    else if(d.ring){d.mesh.scale.multiplyScalar(1+dt*3);d.mesh.material.opacity=Math.max(0,d.life*2);}
+    else{
+      d.velocity.y-=9.8*dt;d.mesh.position.addScaledVector(d.velocity,dt);
+      d.mesh.rotation.x+=dt*3;d.mesh.rotation.y+=dt*2;
+    }
+    if(d.life<=0){scene.remove(d.mesh);d.mesh.geometry.dispose();if(d.mesh.material.dispose)d.mesh.material.dispose();debris.splice(i,1);}
+  }
+  renderer.render(scene,camera);
+}
+renderer.setAnimationLoop(animate);
+addEventListener('resize',()=>{
+  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
