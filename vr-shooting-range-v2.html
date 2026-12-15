@@ -1,0 +1,1244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VR-Only Shooting Range v2 - Enhanced Physics, Locomotion & Models</title>
+  <style>
+    body {
+      margin: 0;
+      overflow: hidden;
+      background-color: #111;
+      color: #eee;
+      font-family: system-ui, -apple-system, sans-serif;
+    }
+    #overlay {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      background: rgba(12, 14, 18, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      padding: 16px;
+      border-radius: 10px;
+      max-width: 410px;
+      pointer-events: none;
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 18px;
+      color: #f5b041;
+    }
+    p {
+      margin: 5px 0;
+      font-size: 13px;
+      line-height: 1.4;
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="overlay">
+    <h1>VR-Only Tactical Shooting Range v2</h1>
+    <p><strong>Enter VR</strong> with the button below.</p>
+    <p>• <strong>Left Thumbstick:</strong> Smooth walking movement across the range.</p>
+    <p>• <strong>Chest Rig:</strong> Grab at your upper chest with Grip to pull a fresh AK magazine.</p>
+    <p>• <strong>Rifle Handling:</strong> Grab pistol grip or handguard with either hand; holds naturally with two hands.</p>
+    <p>• <strong>Reload & Bolt:</strong> Pull out mag, slap old mag out from behind with a new mag, and rack bolt to chamber/eject.</p>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { VRButton } from 'three/addons/webxr/VRButton.js';
+    import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+
+    // =========================================================
+    // SCENE, PLAYER RIG & RENDERER
+    // =========================================================
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x9dc3e6);
+    scene.fog = new THREE.FogExp2(0x9dc3e6, 0.0085);
+
+    const playerRig = new THREE.Group();
+    playerRig.position.set(0, 0, 0);
+    scene.add(playerRig);
+
+    const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 250);
+    camera.position.set(0, 1.65, 0);
+    playerRig.add(camera);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+    document.body.appendChild(VRButton.createButton(renderer));
+
+    // =========================================================
+    // PROCEDURAL TEXTURES FOR DETAILED MATERIALS
+    // =========================================================
+    function createWoodTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#6e3214';
+      ctx.fillRect(0, 0, 256, 256);
+      for (let y = 0; y < 256; y += 2) {
+        const wave = Math.sin(y * 0.08) * 14;
+        ctx.fillStyle = y % 4 === 0 ? 'rgba(35, 12, 4, 0.25)' : 'rgba(155, 78, 35, 0.2)';
+        ctx.fillRect(0, y + wave * 0.1, 256, 2);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      return tex;
+    }
+
+    function createConcreteTexture() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#8b8d8e';
+      ctx.fillRect(0, 0, 256, 256);
+      for (let i = 0; i < 4000; i++) {
+        const v = 115 + Math.floor(Math.random() * 45);
+        ctx.fillStyle = `rgb(${v},${v},${v})`;
+        ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(16, 16);
+      return tex;
+    }
+
+    const woodTex = createWoodTexture();
+    const concreteTex = createConcreteTexture();
+
+    // =========================================================
+    // LIGHTING
+    // =========================================================
+    const hemiLight = new THREE.HemisphereLight(0xdbeeff, 0x3b4432, 0.85);
+    hemiLight.position.set(0, 40, 0);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfff5e4, 1.35);
+    sunLight.position.set(14, 28, 12);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 1;
+    sunLight.shadow.camera.far = 110;
+    sunLight.shadow.camera.top = 35;
+    sunLight.shadow.camera.bottom = -35;
+    sunLight.shadow.camera.left = -35;
+    sunLight.shadow.camera.right = 35;
+    scene.add(sunLight);
+
+    // =========================================================
+    // SHOOTING RANGE ENVIRONMENT
+    // =========================================================
+    // Grass & Concrete Shooting Bay Floor
+    const grassFloor = new THREE.Mesh(
+      new THREE.PlaneGeometry(160, 200),
+      new THREE.MeshStandardMaterial({ color: 0x3f5432, roughness: 0.92 })
+    );
+    grassFloor.rotation.x = -Math.PI / 2;
+    grassFloor.receiveShadow = true;
+    scene.add(grassFloor);
+
+    const concretePad = new THREE.Mesh(
+      new THREE.BoxGeometry(24, 0.04, 14),
+      new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.85 })
+    );
+    concretePad.position.set(0, 0.02, -3);
+    concretePad.receiveShadow = true;
+    scene.add(concretePad);
+
+    // Canopy Roof & Steel Pillars over Firing Line
+    const pillarMat = new THREE.MeshStandardMaterial({ color: 0x2d3136, metalness: 0.7, roughness: 0.4 });
+    [[-11, 2], [11, 2], [-11, -8], [11, -8]].forEach(([x, z]) => {
+      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.28, 4.2, 0.28), pillarMat);
+      pillar.position.set(x, 2.1, z);
+      pillar.castShadow = true;
+      scene.add(pillar);
+    });
+
+    const canopy = new THREE.Mesh(
+      new THREE.BoxGeometry(23, 0.18, 11.5),
+      new THREE.MeshStandardMaterial({ color: 0x3b4248, metalness: 0.5, roughness: 0.6 })
+    );
+    canopy.position.set(0, 4.25, -3);
+    canopy.castShadow = true;
+    scene.add(canopy);
+
+    // Side Baffle Walls & Backstop Berm
+    const sideWallMat = new THREE.MeshStandardMaterial({ map: concreteTex, roughness: 0.9 });
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 4.5, 110), sideWallMat);
+    leftWall.position.set(-12, 2.25, -48);
+    leftWall.receiveShadow = true;
+    scene.add(leftWall);
+
+    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 4.5, 110), sideWallMat);
+    rightWall.position.set(12, 2.25, -48);
+    rightWall.receiveShadow = true;
+    scene.add(rightWall);
+
+    const berm = new THREE.Mesh(
+      new THREE.BoxGeometry(26, 7, 6),
+      new THREE.MeshStandardMaterial({ color: 0x523b28, roughness: 0.95 })
+    );
+    berm.position.set(0, 3.5, -96);
+    scene.add(berm);
+
+    // Detailed Shooting Bench with Metal Frame & Wood Top
+    const BENCH_TOP_Y = 0.92;
+    const benchTop = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 0.07, 0.95),
+      new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.6 })
+    );
+    benchTop.position.set(0, BENCH_TOP_Y - 0.035, -0.78);
+    benchTop.castShadow = true;
+    benchTop.receiveShadow = true;
+    scene.add(benchTop);
+
+    [[-1.2, -0.38], [1.2, -0.38], [-1.2, -1.18], [1.2, -1.18]].forEach(([x, z]) => {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.06, BENCH_TOP_Y - 0.04, 0.06), pillarMat);
+      leg.position.set(x, (BENCH_TOP_Y - 0.04) / 2, z);
+      leg.castShadow = true;
+      scene.add(leg);
+    });
+
+    // =========================================================
+    // DETAILED TARGETS WITH DISTANCE MARKERS
+    // =========================================================
+    const targets = [];
+    function createTarget(x, y, z, radius = 0.45) {
+      const group = new THREE.Group();
+      group.position.set(x, y, z);
+
+      // Steel Base & Stand
+      const base = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.05, 0.55), pillarMat);
+      base.position.y = -y + 0.025;
+      group.add(base);
+
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, y, 10), pillarMat);
+      post.position.y = -y / 2;
+      group.add(post);
+
+      // Backboard
+      const backing = new THREE.Mesh(
+        new THREE.CylinderGeometry(radius + 0.03, radius + 0.03, 0.025, 32),
+        new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.7 })
+      );
+      backing.rotation.x = Math.PI / 2;
+      group.add(backing);
+
+      const rings = [
+        { r: radius, c: 0xf5f5f5 },
+        { r: radius * 0.74, c: 0x1a1a1a },
+        { r: radius * 0.48, c: 0x1976d2 },
+        { r: radius * 0.22, c: 0xd32f2f }
+      ];
+      rings.forEach((ring, idx) => {
+        const disc = new THREE.Mesh(
+          new THREE.CylinderGeometry(ring.r, ring.r, 0.01, 32),
+          new THREE.MeshStandardMaterial({ color: ring.c, roughness: 0.5 })
+        );
+        disc.rotation.x = Math.PI / 2;
+        disc.position.z = 0.014 + idx * 0.002;
+        group.add(disc);
+      });
+
+      scene.add(group);
+      targets.push({ group, radius, hitVel: 0, angle: 0 });
+    }
+
+    createTarget(-3.4, 1.55, -15, 0.45);
+    createTarget(0.0, 1.55, -25, 0.50);
+    createTarget(3.4, 1.55, -35, 0.55);
+    createTarget(-2.0, 1.65, -55, 0.65);
+    createTarget(2.2, 1.65, -75, 0.75);
+
+    // =========================================================
+    // CHEST RIG / TACTICAL POUCH ZONE (ATTACHED TO CAMERA/BODY)
+    // =========================================================
+    const chestRigGroup = new THREE.Group();
+    scene.add(chestRigGroup);
+
+    const rigMat = new THREE.MeshStandardMaterial({ color: 0x2f3529, roughness: 0.85 });
+    const pouchMat = new THREE.MeshStandardMaterial({ color: 0x3c4434, roughness: 0.8 });
+
+    // Chest Plate & 3 Magazine Pouches
+    const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.16, 0.04), rigMat);
+    chestRigGroup.add(chestPlate);
+
+    for (let i = -1; i <= 1; i++) {
+      const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.068, 0.13, 0.045), pouchMat);
+      pouch.position.set(i * 0.082, -0.01, -0.025);
+      chestRigGroup.add(pouch);
+
+      // Visible top of spare magazine inside pouch
+      const spareMagTop = new THREE.Mesh(
+        new THREE.BoxGeometry(0.032, 0.045, 0.06),
+        new THREE.MeshStandardMaterial({ color: 0xa8431b, roughness: 0.5 })
+      );
+      spareMagTop.position.set(i * 0.082, 0.065, -0.025);
+      chestRigGroup.add(spareMagTop);
+    }
+
+    // =========================================================
+    // AUDIO SYNTHESIZER
+    // =========================================================
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playTone(freq, type, duration, gainVal = 0.2) {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+      osc.frequency.exponentialRampToValueAtTime(28, audioCtx.currentTime + duration);
+      gain.gain.setValueAtTime(gainVal, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function playGunshot() {
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+      const bufferSize = audioCtx.sampleRate * 0.28;
+      const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (audioCtx.sampleRate * 0.038));
+      }
+      const noise = audioCtx.createBufferSource();
+      noise.buffer = buffer;
+      const filter = audioCtx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 1250;
+      const gain = audioCtx.createGain();
+      gain.gain.setValueAtTime(0.85, audioCtx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.28);
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(audioCtx.destination);
+      noise.start();
+    }
+
+    // =========================================================
+    // HIGH-DETAIL AK-74 / AKM RIFLE MODEL
+    // =========================================================
+    const gun = new THREE.Group();
+    gun.position.set(-0.28, BENCH_TOP_Y + 0.095, -0.68);
+    gun.rotation.y = Math.PI / 2;
+    scene.add(gun);
+
+    const bluedSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e2024, metalness: 0.82, roughness: 0.28 });
+    const darkMetalMat = new THREE.MeshStandardMaterial({ color: 0x121316, metalness: 0.75, roughness: 0.42 });
+    const chromeSteelMat = new THREE.MeshStandardMaterial({ color: 0xa8adb5, metalness: 0.92, roughness: 0.18 });
+    const rifleWoodMat = new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.52, metalness: 0.05 });
+    const bakeliteGripMat = new THREE.MeshStandardMaterial({ color: 0x6b2814, roughness: 0.45 });
+
+    // Stamped Receiver + Top Ribbed Dust Cover
+    const receiverLower = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.055, 0.27), bluedSteelMat);
+    receiverLower.castShadow = true;
+    gun.add(receiverLower);
+
+    const dustCover = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.019, 0.021, 0.255, 14, 1, false, -Math.PI / 2, Math.PI),
+      bluedSteelMat
+    );
+    dustCover.rotation.x = Math.PI / 2;
+    dustCover.position.set(0, 0.026, 0.005);
+    gun.add(dustCover);
+
+    // Barrel, Gas Block, Cleaning Rod & Muzzle Brake
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.011, 0.44, 14), darkMetalMat);
+    barrel.rotation.x = Math.PI / 2;
+    barrel.position.set(0, 0.014, -0.35);
+    barrel.castShadow = true;
+    gun.add(barrel);
+
+    const cleaningRod = new THREE.Mesh(new THREE.CylinderGeometry(0.0025, 0.0025, 0.38, 8), darkMetalMat);
+    cleaningRod.rotation.x = Math.PI / 2;
+    cleaningRod.position.set(0, 0.001, -0.32);
+    gun.add(cleaningRod);
+
+    const gasTube = new THREE.Mesh(new THREE.CylinderGeometry(0.0085, 0.0085, 0.21, 12), bluedSteelMat);
+    gasTube.rotation.x = Math.PI / 2;
+    gasTube.position.set(0, 0.034, -0.235);
+    gun.add(gasTube);
+
+    const gasBlock = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.032, 0.035), darkMetalMat);
+    gasBlock.position.set(0, 0.024, -0.335);
+    gun.add(gasBlock);
+
+    // Front Sight Post & Hood
+    const frontSightBase = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.042, 0.026), darkMetalMat);
+    frontSightBase.position.set(0, 0.032, -0.515);
+    gun.add(frontSightBase);
+
+    const frontSightHood = new THREE.Mesh(
+      new THREE.TorusGeometry(0.01, 0.0022, 8, 16, Math.PI * 1.3),
+      darkMetalMat
+    );
+    frontSightHood.rotation.z = -Math.PI * 0.15;
+    frontSightHood.position.set(0, 0.055, -0.515);
+    gun.add(frontSightHood);
+
+    // Rear Sight Leaf
+    const rearSightBase = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.018, 0.055), darkMetalMat);
+    rearSightBase.position.set(0, 0.043, -0.135);
+    gun.add(rearSightBase);
+
+    // Slanted AKM Muzzle Compensator
+    const muzzleBrake = new THREE.Mesh(new THREE.CylinderGeometry(0.0105, 0.0105, 0.042, 12), darkMetalMat);
+    muzzleBrake.rotation.x = Math.PI / 2;
+    muzzleBrake.position.set(0, 0.014, -0.585);
+    gun.add(muzzleBrake);
+
+    // Wooden Upper & Lower Handguard with Vent Slots
+    const lowerHandguard = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.036, 0.175), rifleWoodMat);
+    lowerHandguard.position.set(0, 0.008, -0.225);
+    lowerHandguard.castShadow = true;
+    gun.add(lowerHandguard);
+
+    const upperHandguard = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.018, 0.155, 12), rifleWoodMat);
+    upperHandguard.rotation.x = Math.PI / 2;
+    upperHandguard.position.set(0, 0.033, -0.225);
+    gun.add(upperHandguard);
+
+    // Contoured Wooden Stock & Buttplate
+    const stockShape = new THREE.Shape();
+    stockShape.moveTo(0, 0.022);
+    stockShape.lineTo(0.24, 0.01);
+    stockShape.lineTo(0.245, -0.095);
+    stockShape.lineTo(0.0, -0.028);
+    stockShape.closePath();
+
+    const stockGeo = new THREE.ExtrudeGeometry(stockShape, {
+      depth: 0.032,
+      bevelEnabled: true,
+      bevelSegments: 2,
+      steps: 1,
+      bevelSize: 0.003,
+      bevelThickness: 0.003
+    });
+    const stockMesh = new THREE.Mesh(stockGeo, rifleWoodMat);
+    stockMesh.rotation.y = -Math.PI / 2;
+    stockMesh.position.set(0.016, 0.0, 0.13);
+    stockMesh.castShadow = true;
+    gun.add(stockMesh);
+
+    const buttPlate = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.108, 0.008), darkMetalMat);
+    buttPlate.position.set(0, -0.042, 0.375);
+    gun.add(buttPlate);
+
+    // Checkered Pistol Grip & Trigger Guard
+    const pistolGrip = new THREE.Mesh(new THREE.BoxGeometry(0.033, 0.108, 0.044), bakeliteGripMat);
+    pistolGrip.position.set(0, -0.072, 0.075);
+    pistolGrip.rotation.x = 0.28;
+    pistolGrip.castShadow = true;
+    gun.add(pistolGrip);
+
+    const triggerGuard = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.003, 6, 14, Math.PI), darkMetalMat);
+    triggerGuard.rotation.y = Math.PI / 2;
+    triggerGuard.rotation.z = Math.PI;
+    triggerGuard.position.set(0, -0.028, 0.035);
+    gun.add(triggerGuard);
+
+    // Magazine Release Paddle
+    const magReleasePaddle = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.024, 0.012), darkMetalMat);
+    magReleasePaddle.position.set(0, -0.036, -0.01);
+    magReleasePaddle.rotation.x = -0.3;
+    gun.add(magReleasePaddle);
+
+    // Muzzle Flash
+    const muzzleFlash = new THREE.Mesh(
+      new THREE.ConeGeometry(0.055, 0.18, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffb733, transparent: true, opacity: 0 })
+    );
+    muzzleFlash.rotation.x = -Math.PI / 2;
+    muzzleFlash.position.set(0, 0.014, -0.69);
+    gun.add(muzzleFlash);
+
+    // Chrome Bolt Carrier & Charging Handle
+    const boltGroup = new THREE.Group();
+    boltGroup.position.set(0.019, 0.02, -0.045);
+    gun.add(boltGroup);
+
+    const boltCarrier = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.018, 0.105), chromeSteelMat);
+    boltGroup.add(boltCarrier);
+
+    const chargingHandleStem = new THREE.Mesh(new THREE.CylinderGeometry(0.0045, 0.0055, 0.026, 8), chromeSteelMat);
+    chargingHandleStem.rotation.z = Math.PI / 2;
+    chargingHandleStem.position.set(0.014, 0, -0.038);
+    boltGroup.add(chargingHandleStem);
+
+    const chargingHandleKnob = new THREE.Mesh(new THREE.SphereGeometry(0.0075, 10, 10), chromeSteelMat);
+    chargingHandleKnob.position.set(0.027, 0.003, -0.038);
+    boltGroup.add(chargingHandleKnob);
+
+    // Magazine Well Anchor
+    const magWellAnchor = new THREE.Object3D();
+    magWellAnchor.position.set(0, -0.028, -0.055);
+    gun.add(magWellAnchor);
+
+    // =========================================================
+    // GUN & PHYSICS STATE (WITH ANGULAR MOMENTUM & DAMPING)
+    // =========================================================
+    const gunState = {
+      attachedMag: null,
+      chambered: true,
+      chamberIsSpent: false,
+      boltOffset: 0,
+      boltPulledBack: false,
+      recoilPos: 0,
+      recoilPitch: 0,
+      primaryController: null,
+      secondaryController: null,
+      grabOffsetPos: new THREE.Vector3(),
+      grabOffsetQuat: new THREE.Quaternion(),
+      vel: new THREE.Vector3(),
+      angVel: new THREE.Vector3()
+    };
+
+    // =========================================================
+    // CURVED AK MAGAZINE FACTORY (RIBBED BAKELITE / STEEL)
+    // =========================================================
+    const magazines = [];
+    const magCurveMat = new THREE.MeshStandardMaterial({ color: 0xb04419, roughness: 0.45, metalness: 0.08 });
+    const magRibMat = new THREE.MeshStandardMaterial({ color: 0x8f3310, roughness: 0.5 });
+    const magFloorplateMat = new THREE.MeshStandardMaterial({ color: 0x1e2024, metalness: 0.7, roughness: 0.35 });
+
+    function createMagazine(pos, ammoCount = 30) {
+      const magGroup = new THREE.Group();
+      magGroup.position.copy(pos);
+
+      // Curved 4-segment AK magazine profile
+      const segments = 5;
+      for (let s = 0; s < segments; s++) {
+        const t = s / (segments - 1);
+        const angle = -t * 0.42;
+        const yOff = -0.025 - s * 0.044 * Math.cos(angle * 0.5);
+        const zOff = -s * 0.044 * Math.sin(-angle * 0.55);
+
+        const segMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.031, 0.048, 0.064),
+          s === 0 ? magFloorplateMat : magCurveMat
+        );
+        segMesh.position.set(0, yOff, zOff);
+        segMesh.rotation.x = angle;
+        segMesh.castShadow = true;
+        magGroup.add(segMesh);
+
+        if (s > 0 && s < segments - 1) {
+          const rib = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.008, 0.058), magRibMat);
+          rib.position.set(0, yOff, zOff);
+          rib.rotation.x = angle;
+          magGroup.add(rib);
+        }
+      }
+
+      // Steel Floorplate at bottom
+      const floorPlate = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.01, 0.068), magFloorplateMat);
+      floorPlate.position.set(0, -0.215, -0.042);
+      floorPlate.rotation.x = -0.42;
+      magGroup.add(floorPlate);
+
+      // Brass Cartridge Visible at Feed Lips
+      const bulletGroup = new THREE.Group();
+      bulletGroup.position.set(0, 0.004, -0.004);
+      const caseMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.0048, 0.0052, 0.034, 10),
+        new THREE.MeshStandardMaterial({ color: 0xd9b23b, metalness: 0.85, roughness: 0.2 })
+      );
+      caseMesh.rotation.x = Math.PI / 2;
+      bulletGroup.add(caseMesh);
+
+      const copperTip = new THREE.Mesh(
+        new THREE.ConeGeometry(0.0046, 0.018, 10),
+        new THREE.MeshStandardMaterial({ color: 0xb8622b, metalness: 0.8, roughness: 0.25 })
+      );
+      copperTip.rotation.x = -Math.PI / 2;
+      copperTip.position.z = -0.025;
+      bulletGroup.add(copperTip);
+
+      bulletGroup.visible = ammoCount > 0;
+      magGroup.add(bulletGroup);
+
+      scene.add(magGroup);
+
+      const magObj = {
+        mesh: magGroup,
+        bulletTip: bulletGroup,
+        ammo: ammoCount,
+        vel: new THREE.Vector3(),
+        angVel: new THREE.Vector3(),
+        heldBy: null,
+        grabOffsetPos: new THREE.Vector3(),
+        grabOffsetQuat: new THREE.Quaternion(),
+        attachedToGun: false,
+        detachCooldown: 0
+      };
+      magazines.push(magObj);
+      return magObj;
+    }
+
+    // Initial magazine in rifle + bench spare magazines
+    const initialMag = createMagazine(new THREE.Vector3(0, 1, 0), 30);
+    attachMagToGun(initialMag);
+
+    createMagazine(new THREE.Vector3(0.24, BENCH_TOP_Y + 0.03, -0.68), 30);
+    createMagazine(new THREE.Vector3(0.42, BENCH_TOP_Y + 0.03, -0.68), 30);
+    createMagazine(new THREE.Vector3(0.60, BENCH_TOP_Y + 0.03, -0.68), 0);
+
+    function attachMagToGun(mag) {
+      if (gunState.attachedMag) return;
+      mag.attachedToGun = true;
+      mag.heldBy = null;
+      mag.vel.set(0, 0, 0);
+      mag.angVel.set(0, 0, 0);
+      magWellAnchor.add(mag.mesh);
+      mag.mesh.position.set(0, 0, 0);
+      mag.mesh.rotation.set(0, 0, 0);
+      gunState.attachedMag = mag;
+      playTone(340, 'square', 0.065, 0.25);
+    }
+
+    function detachMagFromGun(mag, impulseVec = null, spinVec = null) {
+      if (gunState.attachedMag !== mag) return;
+      const worldPos = new THREE.Vector3();
+      const worldQuat = new THREE.Quaternion();
+      mag.mesh.getWorldPosition(worldPos);
+      mag.mesh.getWorldQuaternion(worldQuat);
+
+      scene.add(mag.mesh);
+      mag.mesh.position.copy(worldPos);
+      mag.mesh.quaternion.copy(worldQuat);
+      mag.attachedToGun = false;
+      mag.detachCooldown = 0.35;
+      gunState.attachedMag = null;
+
+      if (impulseVec) {
+        mag.vel.copy(impulseVec);
+        mag.angVel.copy(spinVec || new THREE.Vector3(4, 2, 3));
+      }
+      playTone(185, 'triangle', 0.08, 0.22);
+    }
+
+    // =========================================================
+    // EJECTED CARTRIDGES / SPENT BRASS PHYSICS
+    // =========================================================
+    const dynamicCasings = [];
+    function spawnEjectedCartridge(isSpent) {
+      const group = new THREE.Group();
+      const brassMat = new THREE.MeshStandardMaterial({ color: 0xe2ba42, metalness: 0.88, roughness: 0.18 });
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.0048, 0.0054, 0.036, 10), brassMat);
+      group.add(body);
+
+      if (!isSpent) {
+        const tip = new THREE.Mesh(
+          new THREE.ConeGeometry(0.0046, 0.018, 10),
+          new THREE.MeshStandardMaterial({ color: 0xb8622b, metalness: 0.82, roughness: 0.22 })
+        );
+        tip.position.y = 0.026;
+        group.add(tip);
+      }
+
+      const ejectPos = new THREE.Vector3(0.032, 0.024, -0.045);
+      gun.localToWorld(ejectPos);
+      group.position.copy(ejectPos);
+      group.quaternion.copy(gun.quaternion);
+      scene.add(group);
+
+      const rightDir = new THREE.Vector3(0.95, 0.8, 0.1).applyQuaternion(gun.quaternion).normalize();
+      dynamicCasings.push({
+        mesh: group,
+        vel: rightDir.multiplyScalar(2.6 + Math.random() * 0.7).add(gunState.vel),
+        angVel: new THREE.Vector3(18 + Math.random() * 10, 14, 16),
+        life: 7.0
+      });
+    }
+
+    // =========================================================
+    // FIRING & BALLISTIC IMPACT
+    // =========================================================
+    const tracers = [];
+    function fireGun() {
+      if (!gunState.chambered || gunState.chamberIsSpent || gunState.boltOffset > 0.02) {
+        playTone(680, 'sine', 0.028, 0.16);
+        return;
+      }
+
+      playGunshot();
+      muzzleFlash.material.opacity = 1.0;
+      muzzleFlash.rotation.z = Math.random() * Math.PI * 2;
+      gunState.recoilPos = 0.042;
+      gunState.recoilPitch = 0.095;
+      gunState.boltOffset = 0.092;
+
+      spawnEjectedCartridge(true);
+
+      const muzzlePos = new THREE.Vector3(0, 0.014, -0.61);
+      gun.localToWorld(muzzlePos);
+      const forwardDir = new THREE.Vector3(0, 0, -1).applyQuaternion(gun.quaternion).normalize();
+
+      const endPoint = muzzlePos.clone().addScaledVector(forwardDir, 110);
+
+      for (const t of targets) {
+        const targetPos = new THREE.Vector3();
+        t.group.getWorldPosition(targetPos);
+        const toTarget = targetPos.clone().sub(muzzlePos);
+        const proj = toTarget.dot(forwardDir);
+        if (proj > 0) {
+          const closest = muzzlePos.clone().addScaledVector(forwardDir, proj);
+          const dist = closest.distanceTo(targetPos);
+          if (dist <= t.radius) {
+            endPoint.copy(closest);
+            t.hitVel = 6.5;
+            playTone(940, 'sine', 0.14, 0.32);
+            break;
+          }
+        }
+      }
+
+      const tracerGeo = new THREE.BufferGeometry().setFromPoints([muzzlePos, endPoint]);
+      const tracerLine = new THREE.Line(
+        tracerGeo,
+        new THREE.LineBasicMaterial({ color: 0xffea61, transparent: true, opacity: 0.9 })
+      );
+      scene.add(tracerLine);
+      tracers.push({ line: tracerLine, life: 0.065 });
+
+      if (gunState.attachedMag && gunState.attachedMag.ammo > 0) {
+        gunState.attachedMag.ammo--;
+        gunState.attachedMag.bulletTip.visible = gunState.attachedMag.ammo > 0;
+        gunState.chambered = true;
+        gunState.chamberIsSpent = false;
+      } else {
+        gunState.chambered = false;
+        gunState.chamberIsSpent = false;
+      }
+    }
+
+    // =========================================================
+    // VR CONTROLLERS & INPUT TRACKING (INCLUDING THUMBSTICK WALK)
+    // =========================================================
+    const controllerModelFactory = new XRControllerModelFactory();
+    const controllers = [];
+
+    for (let i = 0; i < 2; i++) {
+      const controller = renderer.xr.getController(i);
+      playerRig.add(controller);
+
+      const grip = renderer.xr.getControllerGrip(i);
+      grip.add(controllerModelFactory.createControllerModel(grip));
+      playerRig.add(grip);
+
+      const handIndicator = new THREE.Mesh(
+        new THREE.SphereGeometry(0.028, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0x33ffcc, transparent: true, opacity: 0.28 })
+      );
+      controller.add(handIndicator);
+
+      const state = {
+        controller,
+        grip,
+        index: i,
+        handedness: 'none',
+        inputSource: null,
+        pos: new THREE.Vector3(),
+        prevPos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        quat: new THREE.Quaternion(),
+        prevQuat: new THREE.Quaternion(),
+        angVel: new THREE.Vector3(),
+        holdingGunPrimary: false,
+        holdingGunSecondary: false,
+        heldMag: null,
+        pullingBolt: false
+      };
+
+      controller.addEventListener('connected', (e) => {
+        state.handedness = e.data.handedness || (i === 0 ? 'left' : 'right');
+        state.inputSource = e.data;
+      });
+      controller.addEventListener('disconnected', () => {
+        state.inputSource = null;
+      });
+
+      controller.addEventListener('squeezestart', () => onGripStart(state));
+      controller.addEventListener('squeezeend', () => onGripEnd(state));
+      controller.addEventListener('selectstart', () => onTriggerStart(state));
+
+      controllers.push(state);
+    }
+
+    function onTriggerStart(ctrlState) {
+      if (ctrlState.holdingGunPrimary) {
+        fireGun();
+      }
+    }
+
+    function onGripStart(ctrlState) {
+      const cPos = ctrlState.pos;
+      const cQuat = ctrlState.quat;
+
+      // 1. Check Bolt / Charging Handle Grab
+      const boltWorldPos = new THREE.Vector3();
+      chargingHandleKnob.getWorldPosition(boltWorldPos);
+      if (cPos.distanceTo(boltWorldPos) < 0.13) {
+        ctrlState.pullingBolt = true;
+        return;
+      }
+
+      // 2. Check Attached Magazine Pull-Out
+      if (gunState.attachedMag && gunState.attachedMag.detachCooldown <= 0) {
+        const magWorldPos = new THREE.Vector3();
+        gunState.attachedMag.mesh.getWorldPosition(magWorldPos);
+        magWorldPos.y -= 0.09;
+        if (cPos.distanceTo(magWorldPos) < 0.14) {
+          const mag = gunState.attachedMag;
+          detachMagFromGun(mag);
+          grabMagazine(ctrlState, mag);
+          return;
+        }
+      }
+
+      // 3. Check Free Magazines Grab
+      let closestMag = null;
+      let minMagDist = 0.17;
+      for (const mag of magazines) {
+        if (!mag.attachedToGun && !mag.heldBy) {
+          const mPos = new THREE.Vector3();
+          mag.mesh.getWorldPosition(mPos);
+          mPos.y -= 0.09;
+          const d = cPos.distanceTo(mPos);
+          if (d < minMagDist) {
+            minMagDist = d;
+            closestMag = mag;
+          }
+        }
+      }
+      if (closestMag) {
+        grabMagazine(ctrlState, closestMag);
+        return;
+      }
+
+      // 4. Check Rifle Grab (Pistol Grip or Handguard with either hand)
+      const pistolWorldPos = new THREE.Vector3();
+      pistolGrip.getWorldPosition(pistolWorldPos);
+
+      const foregripWorldPos = new THREE.Vector3();
+      lowerHandguard.getWorldPosition(foregripWorldPos);
+
+      if (!gunState.primaryController && cPos.distanceTo(pistolWorldPos) < 0.19) {
+        attachGunPrimary(ctrlState);
+        return;
+      }
+
+      if (gunState.primaryController && !gunState.secondaryController && cPos.distanceTo(foregripWorldPos) < 0.21) {
+        gunState.secondaryController = ctrlState;
+        ctrlState.holdingGunSecondary = true;
+        return;
+      }
+
+      if (!gunState.primaryController && cPos.distanceTo(foregripWorldPos) < 0.19) {
+        attachGunPrimary(ctrlState);
+        return;
+      }
+
+      // 5. Check Chest Rig Grab for New Magazine
+      const chestWorldPos = new THREE.Vector3();
+      chestRigGroup.getWorldPosition(chestWorldPos);
+      if (cPos.distanceTo(chestWorldPos) < 0.24) {
+        const newMag = createMagazine(cPos.clone(), 30);
+        newMag.mesh.quaternion.copy(cQuat);
+        grabMagazine(ctrlState, newMag);
+        playTone(260, 'triangle', 0.06, 0.18);
+      }
+    }
+
+    function attachGunPrimary(ctrlState) {
+      gunState.primaryController = ctrlState;
+      ctrlState.holdingGunPrimary = true;
+      gunState.vel.set(0, 0, 0);
+      gunState.angVel.set(0, 0, 0);
+
+      const invCtrlQuat = ctrlState.quat.clone().invert();
+      gunState.grabOffsetPos.copy(gun.position).sub(ctrlState.pos).applyQuaternion(invCtrlQuat);
+      gunState.grabOffsetQuat.copy(invCtrlQuat).multiply(gun.quaternion);
+    }
+
+    function grabMagazine(ctrlState, mag) {
+      ctrlState.heldMag = mag;
+      mag.heldBy = ctrlState;
+      mag.vel.set(0, 0, 0);
+      mag.angVel.set(0, 0, 0);
+
+      const invCtrlQuat = ctrlState.quat.clone().invert();
+      mag.grabOffsetPos.copy(mag.mesh.position).sub(ctrlState.pos).applyQuaternion(invCtrlQuat);
+      mag.grabOffsetQuat.copy(invCtrlQuat).multiply(mag.mesh.quaternion);
+    }
+
+    function onGripEnd(ctrlState) {
+      if (ctrlState.pullingBolt) {
+        ctrlState.pullingBolt = false;
+      }
+
+      if (ctrlState.heldMag) {
+        const mag = ctrlState.heldMag;
+        mag.heldBy = null;
+        mag.vel.copy(ctrlState.vel).multiplyScalar(1.3);
+        mag.angVel.copy(ctrlState.angVel);
+        ctrlState.heldMag = null;
+      }
+
+      if (ctrlState.holdingGunSecondary) {
+        ctrlState.holdingGunSecondary = false;
+        gunState.secondaryController = null;
+        if (gunState.primaryController) {
+          const pCtrl = gunState.primaryController;
+          const invCtrlQuat = pCtrl.quat.clone().invert();
+          gunState.grabOffsetPos.copy(gun.position).sub(pCtrl.pos).applyQuaternion(invCtrlQuat);
+          gunState.grabOffsetQuat.copy(invCtrlQuat).multiply(gun.quaternion);
+        }
+      }
+
+      if (ctrlState.holdingGunPrimary) {
+        ctrlState.holdingGunPrimary = false;
+        gunState.primaryController = null;
+
+        if (gunState.secondaryController) {
+          const newPrimary = gunState.secondaryController;
+          gunState.secondaryController = null;
+          newPrimary.holdingGunSecondary = false;
+          newPrimary.holdingGunPrimary = true;
+          gunState.primaryController = newPrimary;
+
+          const invCtrlQuat = newPrimary.quat.clone().invert();
+          gunState.grabOffsetPos.copy(gun.position).sub(newPrimary.pos).applyQuaternion(invCtrlQuat);
+          gunState.grabOffsetQuat.copy(invCtrlQuat).multiply(gun.quaternion);
+        } else {
+          gunState.vel.copy(ctrlState.vel).multiplyScalar(1.2);
+          gunState.angVel.copy(ctrlState.angVel);
+        }
+      }
+    }
+
+    // =========================================================
+    // RIGID BODY COLLISION HELPER (BENCH, WALLS, FLOOR)
+    // =========================================================
+    function resolveWorldCollisions(pos, vel, angVel, halfHeight, bounce = 0.28, friction = 0.78) {
+      // Shooting Bench Surface & Sides
+      const benchMinX = -1.32, benchMaxX = 1.32;
+      const benchMinZ = -1.27, benchMaxZ = -0.29;
+      if (
+        pos.x > benchMinX && pos.x < benchMaxX &&
+        pos.z > benchMinZ && pos.z < benchMaxZ &&
+        pos.y - halfHeight <= BENCH_TOP_Y && pos.y >= BENCH_TOP_Y - 0.14
+      ) {
+        pos.y = BENCH_TOP_Y + halfHeight;
+        if (vel.y < 0) {
+          vel.y = Math.abs(vel.y) > 0.6 ? -vel.y * bounce : 0;
+          vel.x *= friction;
+          vel.z *= friction;
+          angVel.multiplyScalar(friction * 0.85);
+        }
+      }
+
+      // Ground Floor
+      if (pos.y - halfHeight <= 0) {
+        pos.y = halfHeight;
+        if (vel.y < 0) {
+          vel.y = Math.abs(vel.y) > 0.6 ? -vel.y * bounce : 0;
+          vel.x *= friction;
+          vel.z *= friction;
+          angVel.multiplyScalar(friction * 0.85);
+        }
+      }
+
+      // Range Side Walls
+      if (pos.x < -11.5) {
+        pos.x = -11.5;
+        vel.x = Math.abs(vel.x) * bounce;
+      } else if (pos.x > 11.5) {
+        pos.x = 11.5;
+        vel.x = -Math.abs(vel.x) * bounce;
+      }
+
+      // Backstop Berm
+      if (pos.z < -92) {
+        pos.z = -92;
+        vel.z = Math.abs(vel.z) * bounce;
+      }
+    }
+
+    // =========================================================
+    // MAIN SIMULATION & RENDER LOOP
+    // =========================================================
+    const clock = new THREE.Clock();
+    const headWorldPos = new THREE.Vector3();
+    const headWorldQuat = new THREE.Quaternion();
+    const moveForward = new THREE.Vector3();
+    const moveRight = new THREE.Vector3();
+
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+
+      // 1. Update Controller World Transforms & Linear/Angular Velocities
+      for (const c of controllers) {
+        c.prevPos.copy(c.pos);
+        c.prevQuat.copy(c.quat);
+
+        c.controller.getWorldPosition(c.pos);
+        c.controller.getWorldQuaternion(c.quat);
+
+        if (dt > 0) {
+          c.vel.copy(c.pos).sub(c.prevPos).divideScalar(dt);
+
+          const deltaQuat = c.quat.clone().multiply(c.prevQuat.clone().invert());
+          const axis = new THREE.Vector3(deltaQuat.x, deltaQuat.y, deltaQuat.z);
+          const len = axis.length();
+          if (len > 1e-5) {
+            const angle = 2 * Math.atan2(len, deltaQuat.w);
+            c.angVel.copy(axis.normalize().multiplyScalar(angle / dt));
+          } else {
+            c.angVel.set(0, 0, 0);
+          }
+        }
+
+        // Left Stick Smooth Locomotion
+        if (c.handedness === 'left' && c.inputSource && c.inputSource.gamepad) {
+          const axes = c.inputSource.gamepad.axes;
+          const stickX = axes.length >= 4 ? axes[2] : (axes[0] || 0);
+          const stickY = axes.length >= 4 ? axes[3] : (axes[1] || 0);
+          const deadzone = 0.15;
+
+          if (Math.abs(stickX) > deadzone || Math.abs(stickY) > deadzone) {
+            camera.getWorldDirection(moveForward);
+            moveForward.y = 0;
+            moveForward.normalize();
+            moveRight.crossVectors(moveForward, new THREE.Vector3(0, 1, 0)).normalize();
+
+            const walkSpeed = 3.1;
+            playerRig.position.addScaledVector(moveForward, -stickY * walkSpeed * dt);
+            playerRig.position.addScaledVector(moveRight, stickX * walkSpeed * dt);
+
+            // Keep player inside range boundaries
+            playerRig.position.x = THREE.MathUtils.clamp(playerRig.position.x, -11.0, 11.0);
+            playerRig.position.z = THREE.MathUtils.clamp(playerRig.position.z, -90.0, 4.0);
+          }
+        }
+      }
+
+      // 2. Update Chest Rig Position Aligned to Player Torso
+      camera.getWorldPosition(headWorldPos);
+      camera.getWorldQuaternion(headWorldQuat);
+      const euler = new THREE.Euler().setFromQuaternion(headWorldQuat, 'YXZ');
+      const torsoYawQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, euler.y, 0));
+
+      const chestOffset = new THREE.Vector3(0, -0.34, -0.14).applyQuaternion(torsoYawQuat);
+      chestRigGroup.position.copy(headWorldPos).add(chestOffset);
+      chestRigGroup.quaternion.copy(torsoYawQuat);
+
+      // 3. Update Rifle Transform & Spring Physics
+      if (gunState.primaryController) {
+        const pCtrl = gunState.primaryController;
+        const targetPos = gunState.grabOffsetPos.clone().applyQuaternion(pCtrl.quat).add(pCtrl.pos);
+        const targetQuat = pCtrl.quat.clone().multiply(gunState.grabOffsetQuat);
+
+        // Two-handed stabilization and aiming
+        if (gunState.secondaryController) {
+          const sCtrl = gunState.secondaryController;
+          const aimDir = sCtrl.pos.clone().sub(pCtrl.pos).normalize();
+          const upVec = new THREE.Vector3(0, 1, 0).applyQuaternion(pCtrl.quat);
+          const lookMat = new THREE.Matrix4().lookAt(new THREE.Vector3(0, 0, 0), aimDir, upVec);
+          const twoHandQuat = new THREE.Quaternion().setFromRotationMatrix(lookMat);
+          targetQuat.slerp(twoHandQuat, 0.85);
+        }
+
+        // Smooth physical weight follow
+        gun.position.lerp(targetPos, 0.65);
+        gun.quaternion.slerp(targetQuat, 0.65);
+
+        // Recoil kick & recovery
+        if (gunState.recoilPos > 0 || gunState.recoilPitch > 0) {
+          const recoilKick = new THREE.Vector3(0, 0, gunState.recoilPos).applyQuaternion(gun.quaternion);
+          gun.position.add(recoilKick);
+          gun.rotateX(gunState.recoilPitch);
+          gunState.recoilPos = Math.max(0, gunState.recoilPos - dt * 0.38);
+          gunState.recoilPitch = Math.max(0, gunState.recoilPitch - dt * 0.85);
+        }
+      } else {
+        // Free-flight rigid body integration for rifle
+        gunState.vel.y -= 9.81 * dt;
+        gun.position.addScaledVector(gunState.vel, dt);
+
+        const angSpeed = gunState.angVel.length();
+        if (angSpeed > 0.001) {
+          const rotDelta = new THREE.Quaternion().setFromAxisAngle(
+            gunState.angVel.clone().normalize(),
+            angSpeed * dt
+          );
+          gun.quaternion.premultiply(rotDelta);
+        }
+
+        resolveWorldCollisions(gun.position, gunState.vel, gunState.angVel, 0.09, 0.25, 0.72);
+      }
+
+      // 4. Charging Handle / Bolt Mechanics
+      const pullingCtrl = controllers.find(c => c.pullingBolt);
+      if (pullingCtrl) {
+        const localHand = gun.worldToLocal(pullingCtrl.pos.clone());
+        const pullAmount = THREE.MathUtils.clamp(localHand.z - (-0.083), 0, 0.105);
+        gunState.boltOffset = pullAmount;
+
+        if (pullAmount >= 0.088 && !gunState.boltPulledBack) {
+          gunState.boltPulledBack = true;
+          playTone(440, 'sawtooth', 0.06, 0.22);
+
+          if (gunState.chambered) {
+            spawnEjectedCartridge(gunState.chamberIsSpent);
+            gunState.chambered = false;
+            gunState.chamberIsSpent = false;
+          }
+        }
+      } else if (gunState.boltOffset > 0) {
+        gunState.boltOffset = Math.max(0, gunState.boltOffset - dt * 0.95);
+        if (gunState.boltOffset === 0 && gunState.boltPulledBack) {
+          gunState.boltPulledBack = false;
+          playTone(310, 'square', 0.05, 0.24);
+
+          if (gunState.attachedMag && gunState.attachedMag.ammo > 0 && !gunState.chambered) {
+            gunState.attachedMag.ammo--;
+            gunState.attachedMag.bulletTip.visible = gunState.attachedMag.ammo > 0;
+            gunState.chambered = true;
+            gunState.chamberIsSpent = false;
+          }
+        }
+      }
+      boltGroup.position.z = -0.045 + gunState.boltOffset;
+
+      // 5. Magazine Physics, Insertion & Behind-Slap Reloading
+      const magWellWorldPos = new THREE.Vector3();
+      magWellAnchor.getWorldPosition(magWellWorldPos);
+      const gunBackDir = new THREE.Vector3(0, 0, 1).applyQuaternion(gun.quaternion).normalize();
+      const gunDownDir = new THREE.Vector3(0, -1, 0).applyQuaternion(gun.quaternion).normalize();
+
+      for (const mag of magazines) {
+        if (mag.detachCooldown > 0) mag.detachCooldown -= dt;
+        if (mag.attachedToGun) continue;
+
+        if (mag.heldBy) {
+          const hCtrl = mag.heldBy;
+          const targetPos = mag.grabOffsetPos.clone().applyQuaternion(hCtrl.quat).add(hCtrl.pos);
+          const targetQuat = hCtrl.quat.clone().multiply(mag.grabOffsetQuat);
+          mag.mesh.position.lerp(targetPos, 0.75);
+          mag.mesh.quaternion.slerp(targetQuat, 0.75);
+
+          const heldMagWorldPos = new THREE.Vector3();
+          mag.mesh.getWorldPosition(heldMagWorldPos);
+
+          // Slap attached magazine out from behind with held magazine
+          if (gunState.attachedMag && gunState.attachedMag !== mag) {
+            const attachedWorldPos = new THREE.Vector3();
+            gunState.attachedMag.mesh.getWorldPosition(attachedWorldPos);
+            attachedWorldPos.y -= 0.07;
+
+            const distToOldMag = heldMagWorldPos.distanceTo(attachedWorldPos);
+            const movingForward = hCtrl.vel.dot(gunBackDir) < -0.4;
+            if (distToOldMag < 0.14 && (movingForward || hCtrl.vel.length() > 0.65)) {
+              const knockDir = gunBackDir.clone().multiplyScalar(-2.5).add(gunDownDir.clone().multiplyScalar(1.4));
+              const knockSpin = new THREE.Vector3(9, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4);
+              detachMagFromGun(gunState.attachedMag, knockDir, knockSpin);
+            }
+          }
+
+          // Insert fresh magazine into mag well
+          if (!gunState.attachedMag && mag.detachCooldown <= 0) {
+            if (heldMagWorldPos.distanceTo(magWellWorldPos) < 0.115) {
+              hCtrl.heldMag = null;
+              attachMagToGun(mag);
+            }
+          }
+        } else {
+          mag.vel.y -= 9.81 * dt;
+          mag.mesh.position.addScaledVector(mag.vel, dt);
+
+          const angSpeed = mag.angVel.length();
+          if (angSpeed > 0.001) {
+            const rotDelta = new THREE.Quaternion().setFromAxisAngle(
+              mag.angVel.clone().normalize(),
+              angSpeed * dt
+            );
+            mag.mesh.quaternion.premultiply(rotDelta);
+          }
+
+          resolveWorldCollisions(mag.mesh.position, mag.vel, mag.angVel, 0.04, 0.32, 0.75);
+        }
+      }
+
+      // 6. Ejected Brass Physics
+      for (let i = dynamicCasings.length - 1; i >= 0; i--) {
+        const b = dynamicCasings[i];
+        b.life -= dt;
+        if (b.life <= 0) {
+          scene.remove(b.mesh);
+          dynamicCasings.splice(i, 1);
+          continue;
+        }
+        b.vel.y -= 9.81 * dt;
+        b.mesh.position.addScaledVector(b.vel, dt);
+        b.mesh.rotation.x += b.angVel.x * dt;
+        b.mesh.rotation.y += b.angVel.y * dt;
+        b.mesh.rotation.z += b.angVel.z * dt;
+        resolveWorldCollisions(b.mesh.position, b.vel, b.angVel, 0.006, 0.42, 0.65);
+      }
+
+      // 7. Muzzle Flash, Tracers & Target Spring Oscillation
+      if (muzzleFlash.material.opacity > 0) {
+        muzzleFlash.material.opacity = Math.max(0, muzzleFlash.material.opacity - dt * 20);
+      }
+      for (let i = tracers.length - 1; i >= 0; i--) {
+        tracers[i].life -= dt;
+        if (tracers[i].life <= 0) {
+          scene.remove(tracers[i].line);
+          tracers.splice(i, 1);
+        }
+      }
+
+      for (const t of targets) {
+        if (Math.abs(t.hitVel) > 0.01 || Math.abs(t.angle) > 0.001) {
+          const springForce = -45.0 * t.angle - 5.5 * t.hitVel;
+          t.hitVel += springForce * dt;
+          t.angle += t.hitVel * dt;
+          t.group.rotation.x = t.angle;
+        }
+      }
+
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
